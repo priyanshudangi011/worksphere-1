@@ -35,6 +35,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+    command: ["npm", "run", "start", "--workspace=@worksphere/api"]
     environment:
       API_PORT: 4000
       DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public

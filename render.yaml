@@ -21,7 +21,6 @@ services:
     plan: free
     dockerfilePath: ./Dockerfile.api
     dockerContext: .
-    dockerCommand: /bin/sh -c "npm run db:deploy && npm run start:all"
     healthCheckPath: /api/v1/health
     envVars:
       - key: API_PORT
