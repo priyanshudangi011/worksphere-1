@@ -1,0 +1,74 @@
+services:
+  - type: web
+    name: priyanshudangi-worksphere-1-web
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile.web
+    dockerContext: .
+    healthCheckPath: /login
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        fromService:
+          type: web
+          name: priyanshudangi-worksphere-1-api
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: priyanshudangi-worksphere-1-api
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile.api
+    dockerContext: .
+    dockerCommand: /bin/sh -c "npm run db:deploy && npm run start:all"
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: API_PORT
+        value: "10000"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: WEB_ORIGIN
+        fromService:
+          type: web
+          name: priyanshudangi-worksphere-1-web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: DATABASE_URL
+        fromDatabase:
+          name: priyanshudangi-worksphere-1-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: priyanshudangi-worksphere-1-redis
+          property: connectionString
+      - key: ANALYTICS_API_URL
+        fromService:
+          type: web
+          name: priyanshudangi-worksphere-1-analytics
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: priyanshudangi-worksphere-1-analytics
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./services/analytics/Dockerfile
+    dockerContext: ./services/analytics
+    healthCheckPath: /health
+
+  - type: keyvalue
+    name: priyanshudangi-worksphere-1-redis
+    region: singapore
+    plan: free
+    ipAllowList: []
+    persistenceMode: off
+
+databases:
+  - name: priyanshudangi-worksphere-1-db
+    region: singapore
+    plan: free
+    databaseName: worksphere
+    user: worksphere
+    postgresMajorVersion: "17"
+    ipAllowList: []

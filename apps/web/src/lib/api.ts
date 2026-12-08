@@ -1,5 +1,6 @@
-const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
-const apiOrigin = new URL(apiBaseUrl).origin;
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+const apiOrigin = new URL(configuredApiUrl).origin;
+const apiBaseUrl = `${apiOrigin}/api/v1`;
 
 type ApiErrorPayload = {
   error?: { message?: string };
