@@ -1,0 +1,16 @@
+{
+  "name": "@worksphere/database",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev --name init"
+  },
+  "dependencies": {
+    "@prisma/client": "^7.10.1"
+  },
+  "devDependencies": {
+    "dotenv": "^16.6.1",
+    "prisma": "^7.10.1"
+  }
+}

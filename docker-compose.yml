@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: worksphere
+      POSTGRES_USER: worksphere
+      POSTGRES_PASSWORD: worksphere
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U worksphere -d worksphere"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      API_PORT: 4000
+      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting}
+      WEB_ORIGIN: http://localhost:3000
+      REDIS_URL: redis://redis:6379
+      ANALYTICS_API_URL: http://analytics:8000
+      SMTP_URL: smtp://mailpit:1025
+      EMAIL_FROM: WorkSphere <no-reply@worksphere.local>
+      STORAGE_DIR: /app/apps/api/uploads
+    ports:
+      - "4000:4000"
+    volumes:
+      - worksphere_uploads:/app/apps/api/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      analytics:
+        condition: service_started
+      mailpit:
+        condition: service_started
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["npm", "run", "worker", "--workspace=@worksphere/api"]
+    environment:
+      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      REDIS_URL: redis://redis:6379
+      STORAGE_DIR: /app/apps/api/uploads
+    volumes:
+      - worksphere_uploads:/app/apps/api/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  analytics:
+    build:
+      context: ./services/analytics
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+
+volumes:
+  postgres_data:
+  worksphere_uploads:
