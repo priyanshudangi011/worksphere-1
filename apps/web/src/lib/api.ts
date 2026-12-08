@@ -1,6 +1,4 @@
-const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
-const apiOrigin = new URL(configuredApiUrl).origin;
-const apiBaseUrl = `${apiOrigin}/api/v1`;
+const apiBaseUrl = "/api/v1";
 
 type ApiErrorPayload = {
   error?: { message?: string };
@@ -41,7 +39,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 }
 
 export async function uploadFile(path: string, file: File) {
-  const response = await fetch(`${apiOrigin}${path}`, {
+  const response = await fetch(path, {
     method: "PUT",
     credentials: "include",
     headers: { "Content-Type": file.type },
@@ -63,7 +61,7 @@ export async function uploadFile(path: string, file: File) {
 
 export function getApiUrl(path: string) {
   return path.startsWith("/api/v1/")
-    ? `${apiOrigin}${path}`
+    ? path
     : `${apiBaseUrl}${path}`;
 }
 
