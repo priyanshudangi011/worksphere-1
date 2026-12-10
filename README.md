@@ -19,7 +19,7 @@ WorkSphere is a multi-tenant project and workflow management platform. This repo
 6. Run the web app and API with `npm run dev`.
 7. In a separate terminal, start background notifications/workflows with `npm run dev:worker`.
 
-Alternatively, run the full stack in containers with `docker compose up --build -d` instead of starting local web/API processes. The Compose stack includes PostgreSQL, Redis, Mailpit, the API, worker, web app, and analytics service. Apply the checked-in initial schema migration from the root with `npm run db:migrate`.
+Alternatively, run the full stack in containers with `docker compose up --build -d` instead of starting local web/API processes. The Compose stack includes PostgreSQL, Redis, the API, worker, web app, and analytics service. Apply the checked-in initial schema migration from the root with `npm run db:migrate`.
 
 ## Temporary Render demo
 
@@ -27,7 +27,7 @@ The root `render.yaml` Blueprint provisions a free Render demo in Singapore. Aft
 
 This is for preview/testing only, not production: free web services sleep when idle, free Postgres expires after 30 days, Redis data is non-persistent, and uploaded files are stored on an ephemeral filesystem. Background jobs pause while the API service sleeps. Free services share the workspace's monthly instance-hour allowance; bandwidth or build usage beyond included amounts can incur charges if a payment method is enabled, so set a spending limit in Render before deployment. Do not store important or personal data in this demo.
 
-For production email, configure `SMTP_URL` and `EMAIL_FROM` in the Render API service environment; keep the SMTP URL secret. For Resend, use `smtps://resend:<API_KEY>@smtp.resend.com:465` and a sender address on a verified domain. To persist uploads outside Render's ephemeral filesystem, provision an S3 bucket first, then set `STORAGE_DRIVER=s3`, `AWS_REGION`, `S3_BUCKET`, `S3_PREFIX`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` on the API service. The API service also runs the worker, so both processes share these settings. Do not enable S3 mode before the bucket and credentials are configured. S3 may incur charges and is not guaranteed to be free; the free Render demo does not include durable database backups.
+For invitation email delivery, set `RESEND_API_KEY` as a secret and configure `EMAIL_FROM` with a sender address on a verified Resend domain. The local `.env.example` includes an empty `RESEND_API_KEY` placeholder; set a real key only in your ignored `.env` file or hosting-provider secret settings. To persist uploads outside Render's ephemeral filesystem, provision an S3 bucket first, then set `STORAGE_DRIVER=s3`, `AWS_REGION`, `S3_BUCKET`, `S3_PREFIX`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` on the API service. The API service also runs the worker, so both processes share these settings. Do not enable S3 mode before the bucket and credentials are configured. S3 may incur charges and is not guaranteed to be free; the free Render demo does not include durable database backups.
 
 The web app is served at `http://localhost:3000`; the API health check is at `http://localhost:4000/api/v1/health`. OpenAPI JSON is at `http://localhost:4000/api/v1/openapi.json`.
 
@@ -43,7 +43,7 @@ The API includes registration/login/current-user endpoints with an HttpOnly sess
 
 Domain events are written to a PostgreSQL outbox and dispatched by the worker to Redis-backed jobs, with retry state and platform-admin visibility. Audited business mutations and their audit/outbox records are committed in the same PostgreSQL transaction.
 
-Invitations are delivered by SMTP when `SMTP_URL` is configured. Compose uses Mailpit (`http://localhost:8025`) for local email inspection. Without SMTP, the API reports that delivery is not configured and returns the one-time token to the organization owner.
+Invitations are delivered through the Resend API when `RESEND_API_KEY` is configured. Without the key, the API reports that delivery is not configured and returns the one-time token to the organization owner.
 
 Task attachments use the local filesystem by default (`STORAGE_DRIVER=local`, `STORAGE_DIR` defaults to `apps/api/uploads`); Compose mounts the same persistent volume into the API and worker. To use AWS S3, set `STORAGE_DRIVER=s3`, `AWS_REGION`, `S3_BUCKET`, and optionally `S3_PREFIX` (defaults to `worksphere`). Configure AWS credentials through the hosting provider's secret environment settings or an attached IAM role. The API and worker must use the same storage settings. S3 costs are separate from Render's free tier and depend on account eligibility, region, storage, and requests. Uploads are limited to 10 MB and supported content types. Removing attachment metadata deletes its object; a daily worker sweep also removes orphaned objects left behind by cascading task/project/organization deletion or interrupted cleanup.
 

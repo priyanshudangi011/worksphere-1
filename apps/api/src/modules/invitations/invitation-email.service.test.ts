@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  resendConstructor: vi.fn(),
+  send: vi.fn()
+}));
+
+vi.mock("resend", () => ({
+  Resend: class {
+    emails = { send: mocks.send };
+
+    constructor(apiKey: string) {
+      mocks.resendConstructor(apiKey);
+    }
+  }
+}));
+
+import { invitationEmailService } from "./invitation-email.service.js";
+
+const invitation = {
+  email: "member@example.com",
+  organizationName: "<Design & Co>",
+  role: "TEAM_MEMBER",
+  token: "token&value=1"
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv("RESEND_API_KEY", "re_test_secret");
+  vi.stubEnv("WEB_ORIGIN", "https://worksphere.example");
+  vi.stubEnv("EMAIL_FROM", "WorkSphere <invites@example.com>");
+  mocks.send.mockResolvedValue({ data: { id: "email-123" }, error: null });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("invitation email service", () => {
+  it("reports not configured when no Resend API key is set", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+
+    await expect(invitationEmailService.send(invitation)).resolves.toBe("not_configured");
+    expect(mocks.resendConstructor).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("sends the existing invitation content using the configured Resend client", async () => {
+    await expect(invitationEmailService.send(invitation)).resolves.toBe("sent");
+
+    expect(mocks.resendConstructor).toHaveBeenCalledWith("re_test_secret");
+    expect(mocks.send).toHaveBeenCalledWith({
+      from: "WorkSphere <invites@example.com>",
+      to: "member@example.com",
+      subject: "Invitation to join <Design & Co>",
+      text: "You have been invited to join <Design & Co> as TEAM_MEMBER. Accept the invitation: https://worksphere.example/accept-invitation?token=token%26value%3D1",
+      html: "<p>You have been invited to join <strong>&lt;Design &amp; Co&gt;</strong> as TEAM_MEMBER.</p><p><a href=\"https://worksphere.example/accept-invitation?token=token%26value%3D1\">Accept invitation</a></p>"
+    });
+  });
+
+  it("throws a safe error when Resend returns an API error", async () => {
+    mocks.send.mockResolvedValue({
+      data: null,
+      error: { name: "validation_error", message: "Invalid request" }
+    });
+
+    await expect(invitationEmailService.send(invitation)).rejects.toThrow(
+      "Resend rejected the invitation email request."
+    );
+  });
+
+  it("throws a safe error when Resend does not return a confirmation id", async () => {
+    mocks.send.mockResolvedValue({ data: {}, error: null });
+
+    await expect(invitationEmailService.send(invitation)).rejects.toThrow(
+      "Resend did not confirm invitation email delivery."
+    );
+  });
+
+  it("sanitizes thrown SDK errors so their details cannot leak secrets to logs", async () => {
+    mocks.send.mockRejectedValue(new Error("Request failed with re_test_secret"));
+
+    await expect(invitationEmailService.send(invitation)).rejects.toThrow(
+      "Resend invitation email request failed."
+    );
+  });
+});

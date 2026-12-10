@@ -25,12 +25,6 @@ services:
       timeout: 3s
       retries: 10
 
-  mailpit:
-    image: axllent/mailpit:latest
-    ports:
-      - "1025:1025"
-      - "8025:8025"
-
   api:
     build:
       context: .
@@ -43,7 +37,7 @@ services:
       WEB_ORIGIN: http://localhost:3000
       REDIS_URL: redis://redis:6379
       ANALYTICS_API_URL: http://analytics:8000
-      SMTP_URL: smtp://mailpit:1025
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: WorkSphere <no-reply@worksphere.local>
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_DIR: /app/apps/api/uploads
@@ -62,8 +56,6 @@ services:
       redis:
         condition: service_healthy
       analytics:
-        condition: service_started
-      mailpit:
         condition: service_started
 
   worker:
