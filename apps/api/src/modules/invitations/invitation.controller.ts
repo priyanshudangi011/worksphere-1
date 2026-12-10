@@ -53,9 +53,11 @@ export const invitationController = {
       });
     } catch (error) {
       emailDelivery = "failed";
-      console.error("Invitation email delivery failed.", {
-        errorName: error instanceof Error ? error.name : "UnknownError"
-      });
+     console.error("Invitation email delivery failed.", {
+  errorName: error instanceof Error ? error.name : "UnknownError",
+  errorMessage: error instanceof Error ? error.message : String(error),
+  errorStack: error instanceof Error ? error.stack : undefined
+});
     }
     response.status(201).json({
       invitation: result.invitation,
