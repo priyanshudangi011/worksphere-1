@@ -1,7 +1,10 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../errors/app-error.js";
 import { auditedMutation } from "../audit/audited-mutation.js";
-import { invitationEmailService } from "./invitation-email.service.js";
+import {
+  invitationEmailService,
+  ResendApiResponseError
+} from "./invitation-email.service.js";
 import { invitationService } from "./invitation.service.js";
 
 function getParam(request: Request, key: string) {
@@ -53,11 +56,17 @@ export const invitationController = {
       });
     } catch (error) {
       emailDelivery = "failed";
-     console.error("Invitation email delivery failed.", {
-  errorName: error instanceof Error ? error.name : "UnknownError",
-  errorMessage: error instanceof Error ? error.message : String(error),
-  errorStack: error instanceof Error ? error.stack : undefined
-});
+      if (error instanceof ResendApiResponseError) {
+        console.error("Invitation email delivery failed.", {
+          errorName: error.resendErrorName,
+          errorMessage: error.resendErrorMessage,
+          ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {})
+        });
+      } else {
+        console.error("Invitation email delivery failed.", {
+          errorName: error instanceof Error ? error.name : "UnknownError"
+        });
+      }
     }
     response.status(201).json({
       invitation: result.invitation,

@@ -58,15 +58,24 @@ describe("invitation email service", () => {
     });
   });
 
-  it("throws a safe error when Resend returns an API error", async () => {
+  it("preserves safe Resend error details and redacts secrets from API rejections", async () => {
     mocks.send.mockResolvedValue({
       data: null,
-      error: { name: "validation_error", message: "Invalid request" }
+      error: {
+        name: "validation_error",
+        message:
+          "Rejected re_test_secret; invitation token&value=1; encoded token%26value%3D1; Authorization: Bearer auth-secret",
+        statusCode: 422
+      }
     });
 
-    await expect(invitationEmailService.send(invitation)).rejects.toThrow(
-      "Resend rejected the invitation email request."
-    );
+    await expect(invitationEmailService.send(invitation)).rejects.toMatchObject({
+      name: "ResendApiResponseError",
+      resendErrorName: "validation_error",
+      resendErrorMessage:
+        "Rejected [REDACTED]; invitation [REDACTED]; encoded [REDACTED]; Authorization: [REDACTED]",
+      statusCode: 422
+    });
   });
 
   it("throws a safe error when Resend does not return a confirmation id", async () => {

@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
 import { InvitationStatus, OrganizationRole } from "../../generated/client.js";
 
@@ -15,10 +15,21 @@ const mocks = vi.hoisted(() => ({
   transactionInvitationUpdateMany: vi.fn(),
   transactionMembershipCreate: vi.fn(),
   enqueueDomainEvent: vi.fn(),
-  sendInvitationEmail: vi.fn()
+  sendInvitationEmail: vi.fn(),
+  ResendApiResponseError: class extends Error {
+    constructor(
+      readonly resendErrorName: string,
+      readonly resendErrorMessage: string,
+      readonly statusCode?: number
+    ) {
+      super(resendErrorMessage);
+      this.name = "ResendApiResponseError";
+    }
+  }
 }));
 
 vi.mock("./invitation-email.service.js", () => ({
+  ResendApiResponseError: mocks.ResendApiResponseError,
   invitationEmailService: { send: mocks.sendInvitationEmail }
 }));
 
@@ -72,6 +83,11 @@ beforeEach(() => {
   }));
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
 describe("organization invitation API", () => {
   it("creates a one-time invitation token but stores only its hash", async () => {
     mocks.invitationCreate.mockImplementation(async ({ data, select }) => ({
@@ -109,6 +125,40 @@ describe("organization invitation API", () => {
       }),
       expect.any(Object)
     );
+  });
+
+  it("logs safe Resend rejection details when invitation delivery fails", async () => {
+    mocks.invitationCreate.mockImplementation(async ({ data }) => ({
+      id: "invitation-1",
+      email: data.email,
+      role: data.role,
+      status: InvitationStatus.PENDING,
+      expiresAt: data.expiresAt,
+      organizationId: data.organizationId,
+      createdAt: new Date(),
+      organization: { name: "Design" }
+    }));
+    mocks.sendInvitationEmail.mockRejectedValue(
+      new mocks.ResendApiResponseError(
+        "validation_error",
+        "Rejected request [REDACTED]",
+        422
+      )
+    );
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post(invitePath)
+      .set("Authorization", `Bearer ${token()}`)
+      .send({ email: "member@example.com", role: "TEAM_MEMBER" });
+
+    expect(response.status).toBe(201);
+    expect(response.body.emailDelivery).toBe("failed");
+    expect(errorLog).toHaveBeenCalledWith("Invitation email delivery failed.", {
+      errorName: "validation_error",
+      errorMessage: "Rejected request [REDACTED]",
+      statusCode: 422
+    });
   });
 
   it("accepts an invitation only for the matching signed-in email", async () => {

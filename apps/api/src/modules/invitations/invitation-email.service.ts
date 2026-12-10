@@ -7,6 +7,17 @@ type InvitationEmailInput = {
   token: string;
 };
 
+export class ResendApiResponseError extends Error {
+  constructor(
+    readonly resendErrorName: string,
+    readonly resendErrorMessage: string,
+    readonly statusCode?: number
+  ) {
+    super(resendErrorMessage);
+    this.name = "ResendApiResponseError";
+  }
+}
+
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -14,6 +25,23 @@ function escapeHtml(value: string) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function sanitizeResendErrorText(value: string, sensitiveValues: string[]) {
+  let sanitized = value;
+  for (const sensitiveValue of sensitiveValues) {
+    if (sensitiveValue) {
+      sanitized = sanitized.split(sensitiveValue).join("[REDACTED]");
+    }
+  }
+
+  return sanitized
+    .replace(
+      /(authorization\s*[:=]\s*)(?:(?:bearer|basic)\s+)?[^\s,;]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(/\b(?:bearer|basic)\s+[^\s,;]+/gi, "[REDACTED]")
+    .replace(/\b(?:re|sk)_[A-Za-z0-9_-]+\b/gi, "[REDACTED]");
 }
 
 export const invitationEmailService = {
@@ -44,7 +72,14 @@ export const invitationEmailService = {
     }
 
     if (response.error) {
-      throw new Error("Resend rejected the invitation email request.");
+      const sensitiveValues = [apiKey, input.token, encodeURIComponent(input.token)];
+      const errorName = sanitizeResendErrorText(response.error.name, sensitiveValues);
+      const errorMessage = sanitizeResendErrorText(response.error.message, sensitiveValues);
+      throw new ResendApiResponseError(
+        errorName,
+        errorMessage,
+        typeof response.error.statusCode === "number" ? response.error.statusCode : undefined
+      );
     }
     if (!response.data?.id) {
       throw new Error("Resend did not confirm invitation email delivery.");
