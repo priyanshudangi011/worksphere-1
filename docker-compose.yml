@@ -45,7 +45,13 @@ services:
       ANALYTICS_API_URL: http://analytics:8000
       SMTP_URL: smtp://mailpit:1025
       EMAIL_FROM: WorkSphere <no-reply@worksphere.local>
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_DIR: /app/apps/api/uploads
+      AWS_REGION: ${AWS_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_PREFIX: ${S3_PREFIX:-worksphere}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     ports:
       - "4000:4000"
     volumes:
@@ -68,7 +74,13 @@ services:
     environment:
       DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
       REDIS_URL: redis://redis:6379
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_DIR: /app/apps/api/uploads
+      AWS_REGION: ${AWS_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_PREFIX: ${S3_PREFIX:-worksphere}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     volumes:
       - worksphere_uploads:/app/apps/api/uploads
     depends_on:

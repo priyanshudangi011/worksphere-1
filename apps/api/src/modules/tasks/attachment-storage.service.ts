@@ -1,6 +1,16 @@
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client
+} from "@aws-sdk/client-s3";
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { AppError } from "../../errors/app-error.js";
+
+let s3Client: S3Client | undefined;
+let configuredRegion: string | undefined;
 
 function getStoragePath(storageKey: string) {
   const root = path.resolve(
@@ -17,12 +27,105 @@ function getStoragePath(storageKey: string) {
   return filePath;
 }
 
+function getS3Configuration() {
+  const bucket = process.env.S3_BUCKET;
+  const region = process.env.AWS_REGION;
+  if (!bucket || !region) {
+    throw new AppError("S3_BUCKET and AWS_REGION are required for S3 attachment storage.", 500);
+  }
+
+  if (!s3Client || configuredRegion !== region) {
+    s3Client = new S3Client({ region });
+    configuredRegion = region;
+  }
+
+  const configuredPrefix = (process.env.S3_PREFIX ?? "worksphere").replace(/^\/+|\/+$/g, "");
+  const prefix = configuredPrefix ? `${configuredPrefix}/` : "";
+  return { bucket, client: s3Client, prefix };
+}
+
+function getS3Key(storageKey: string, prefix: string) {
+  getStoragePath(storageKey);
+  return `${prefix}${storageKey.replace(/\\/g, "/")}`;
+}
+
 function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
 }
 
+function isS3NotFound(error: unknown) {
+  return (
+    error instanceof Error &&
+    (error.name === "NoSuchKey" ||
+      ("$metadata" in error &&
+        typeof error.$metadata === "object" &&
+        error.$metadata !== null &&
+        "httpStatusCode" in error.$metadata &&
+        error.$metadata.httpStatusCode === 404))
+  );
+}
+
+function isS3PreconditionFailure(error: unknown) {
+  return (
+    error instanceof Error &&
+    (error.name === "PreconditionFailed" ||
+      error.name === "ConditionalRequestConflict" ||
+      ("$metadata" in error &&
+        typeof error.$metadata === "object" &&
+        error.$metadata !== null &&
+        "httpStatusCode" in error.$metadata &&
+        error.$metadata.httpStatusCode === 412))
+  );
+}
+
+async function readS3Object(storageKey: string) {
+  const { bucket, client, prefix } = getS3Configuration();
+  try {
+    const response = await client.send(
+      new GetObjectCommand({ Bucket: bucket, Key: getS3Key(storageKey, prefix) })
+    );
+    if (!response.Body) {
+      throw new AppError("Attachment content is empty.", 500);
+    }
+    return Buffer.from(await response.Body.transformToByteArray());
+  } catch (error) {
+    if (isS3NotFound(error)) {
+      throw new AppError("Attachment content not found.", 404);
+    }
+    throw error;
+  }
+}
+
 export const attachmentStorageService = {
   async listStorageKeys() {
+    if (process.env.STORAGE_DRIVER === "s3") {
+      const { bucket, client, prefix } = getS3Configuration();
+      const keys: string[] = [];
+      let continuationToken: string | undefined;
+
+      do {
+        const response = await client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: prefix,
+            ContinuationToken: continuationToken
+          })
+        );
+        for (const object of response.Contents ?? []) {
+          if (object.Key?.startsWith(prefix) && object.Key.length > prefix.length) {
+            keys.push(object.Key.slice(prefix.length));
+          }
+        }
+        continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+      } while (continuationToken);
+
+      return keys;
+    }
+
+    if (process.env.STORAGE_DRIVER && process.env.STORAGE_DRIVER !== "local") {
+      throw new AppError("STORAGE_DRIVER must be either local or s3.", 500);
+    }
+
     const root = path.resolve(
       process.env.STORAGE_DIR ?? path.join(process.cwd(), "apps", "api", "uploads")
     );
@@ -54,6 +157,36 @@ export const attachmentStorageService = {
   },
 
   async save(storageKey: string, data: Buffer) {
+    if (process.env.STORAGE_DRIVER === "s3") {
+      const { bucket, client, prefix } = getS3Configuration();
+      const key = getS3Key(storageKey, prefix);
+      try {
+        await client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: key,
+            Body: data,
+            ContentLength: data.length,
+            IfNoneMatch: "*"
+          })
+        );
+      } catch (error) {
+        if (!isS3PreconditionFailure(error)) {
+          throw error;
+        }
+        const existing = await readS3Object(storageKey);
+        if (existing.equals(data)) {
+          return;
+        }
+        throw new AppError("Attachment content already exists.", 409);
+      }
+      return;
+    }
+
+    if (process.env.STORAGE_DRIVER && process.env.STORAGE_DRIVER !== "local") {
+      throw new AppError("STORAGE_DRIVER must be either local or s3.", 500);
+    }
+
     const filePath = getStoragePath(storageKey);
     await mkdir(path.dirname(filePath), { recursive: true });
     try {
@@ -71,6 +204,15 @@ export const attachmentStorageService = {
   },
 
   async read(storageKey: string) {
+    if (process.env.STORAGE_DRIVER === "s3") {
+      getStoragePath(storageKey);
+      return readS3Object(storageKey);
+    }
+
+    if (process.env.STORAGE_DRIVER && process.env.STORAGE_DRIVER !== "local") {
+      throw new AppError("STORAGE_DRIVER must be either local or s3.", 500);
+    }
+
     try {
       return await readFile(getStoragePath(storageKey));
     } catch (error) {
@@ -82,6 +224,18 @@ export const attachmentStorageService = {
   },
 
   async remove(storageKey: string) {
+    if (process.env.STORAGE_DRIVER === "s3") {
+      const { bucket, client, prefix } = getS3Configuration();
+      await client.send(
+        new DeleteObjectCommand({ Bucket: bucket, Key: getS3Key(storageKey, prefix) })
+      );
+      return;
+    }
+
+    if (process.env.STORAGE_DRIVER && process.env.STORAGE_DRIVER !== "local") {
+      throw new AppError("STORAGE_DRIVER must be either local or s3.", 500);
+    }
+
     try {
       await unlink(getStoragePath(storageKey));
     } catch (error) {
