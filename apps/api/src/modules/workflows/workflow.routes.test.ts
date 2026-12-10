@@ -6,13 +6,19 @@ import { OrganizationRole } from "../../generated/client.js";
 
 const mocks = vi.hoisted(() => ({
   membershipFindUnique: vi.fn(),
-  workflowCreate: vi.fn()
+  workflowCreate: vi.fn(),
+  workflowFindMany: vi.fn(),
+  executionFindMany: vi.fn()
 }));
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
     organizationMembership: { findUnique: mocks.membershipFindUnique },
-    workflowRule: { create: mocks.workflowCreate }
+    workflowRule: {
+      create: mocks.workflowCreate,
+      findMany: mocks.workflowFindMany
+    },
+    workflowExecution: { findMany: mocks.executionFindMany }
   }
 }));
 
@@ -36,6 +42,38 @@ function postWorkflow(body: object, role = OrganizationRole.ORGANIZATION_OWNER) 
 }
 
 describe("workflow rule API", () => {
+  it("allows project managers to view organization workflows", async () => {
+    mocks.membershipFindUnique.mockResolvedValue({
+      role: OrganizationRole.PROJECT_MANAGER
+    });
+    mocks.workflowFindMany.mockResolvedValue([]);
+    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+
+    const response = await request(app)
+      .get(workflowPath)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ workflows: [] });
+    expect(mocks.workflowFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId } })
+    );
+  });
+
+  it("keeps workflow execution details restricted to organization owners", async () => {
+    mocks.membershipFindUnique.mockResolvedValue({
+      role: OrganizationRole.PROJECT_MANAGER
+    });
+    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+
+    const response = await request(app)
+      .get(`${workflowPath}/workflow-1/executions`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(response.status).toBe(403);
+    expect(mocks.executionFindMany).not.toHaveBeenCalled();
+  });
+
   it("rejects arbitrary executable workflow actions", async () => {
     const response = await postWorkflow({
       name: "Run script",

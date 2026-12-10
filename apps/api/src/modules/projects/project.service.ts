@@ -23,6 +23,10 @@ export const projectService = {
     return projectRepository.list(organizationId, userId, isTeamMember);
   },
 
+  listMembers(organizationId: string, projectId: string) {
+    return projectRepository.listMembers(organizationId, projectId);
+  },
+
   async get(organizationId: string, projectId: string) {
     const project = await projectRepository.findById(organizationId, projectId);
     if (!project) {

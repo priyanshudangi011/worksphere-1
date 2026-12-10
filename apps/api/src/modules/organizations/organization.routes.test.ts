@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   organizationUpdateMany: vi.fn(),
   organizationDeleteMany: vi.fn(),
   membershipFindMany: vi.fn(),
+  membershipDeleteMany: vi.fn(),
+  projectMembershipDeleteMany: vi.fn(),
+  teamMembershipDeleteMany: vi.fn(),
+  taskUpdateMany: vi.fn(),
   transactionOrganizationCreate: vi.fn(),
   transactionMembershipCreate: vi.fn(),
   membershipFindUnique: vi.fn(),
@@ -27,8 +31,12 @@ vi.mock("../../db/prisma.js", () => ({
     },
     organizationMembership: {
       findUnique: mocks.membershipFindUnique,
-      findMany: mocks.membershipFindMany
+      findMany: mocks.membershipFindMany,
+      deleteMany: mocks.membershipDeleteMany
     },
+    projectMembership: { deleteMany: mocks.projectMembershipDeleteMany },
+    teamMembership: { deleteMany: mocks.teamMembershipDeleteMany },
+    task: { updateMany: mocks.taskUpdateMany },
     auditLog: {
       create: mocks.auditCreate
     },
@@ -54,6 +62,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("JWT_SECRET", secret);
   mocks.auditCreate.mockResolvedValue({ id: "audit-1" });
+  mocks.membershipDeleteMany.mockResolvedValue({ count: 0 });
+  mocks.projectMembershipDeleteMany.mockResolvedValue({ count: 0 });
+  mocks.teamMembershipDeleteMany.mockResolvedValue({ count: 0 });
+  mocks.taskUpdateMany.mockResolvedValue({ count: 0 });
   mocks.membershipFindUnique.mockResolvedValue({
     role: OrganizationRole.ORGANIZATION_OWNER
   });
@@ -66,8 +78,13 @@ beforeEach(() => {
         deleteMany: mocks.organizationDeleteMany
       },
       organizationMembership: {
-        create: mocks.transactionMembershipCreate
+        create: mocks.transactionMembershipCreate,
+        findUnique: mocks.membershipFindUnique,
+        deleteMany: mocks.membershipDeleteMany
       },
+      projectMembership: { deleteMany: mocks.projectMembershipDeleteMany },
+      teamMembership: { deleteMany: mocks.teamMembershipDeleteMany },
+      task: { updateMany: mocks.taskUpdateMany },
       auditLog: { create: mocks.auditCreate }
     })
   );
@@ -282,6 +299,87 @@ describe("organization API", () => {
 
     expect(response.status).toBe(403);
     expect(mocks.membershipFindMany).not.toHaveBeenCalled();
+  });
+
+  it("removes a non-owner and cleans up tenant-scoped memberships and task assignments", async () => {
+    const memberUserId = "member-user";
+    mocks.membershipFindUnique.mockResolvedValueOnce({
+      role: OrganizationRole.ORGANIZATION_OWNER
+    });
+    mocks.membershipDeleteMany.mockResolvedValue({ count: 1 });
+
+    const response = await request(app)
+      .delete(`/api/v1/organizations/${organizationId}/members/${memberUserId}`)
+      .set("Authorization", `Bearer ${bearerToken()}`);
+
+    expect(response.status).toBe(204);
+    expect(mocks.membershipDeleteMany).toHaveBeenCalledWith({
+      where: {
+        organizationId,
+        userId: memberUserId,
+        role: { not: OrganizationRole.ORGANIZATION_OWNER }
+      }
+    });
+    expect(mocks.projectMembershipDeleteMany).toHaveBeenCalledWith({
+      where: { userId: memberUserId, project: { organizationId } }
+    });
+    expect(mocks.teamMembershipDeleteMany).toHaveBeenCalledWith({
+      where: { userId: memberUserId, team: { organizationId } }
+    });
+    expect(mocks.taskUpdateMany).toHaveBeenCalledWith({
+      where: { assigneeId: memberUserId, project: { organizationId } },
+      data: { assigneeId: null }
+    });
+    expect(mocks.auditCreate).toHaveBeenCalledWith({
+      data: {
+        organizationId,
+        actorId: ownerId,
+        action: "organization.member_removed",
+        resourceType: "organization_membership",
+        resourceId: memberUserId
+      },
+      select: { id: true }
+    });
+  });
+
+  it("does not allow owners to remove themselves", async () => {
+    mocks.membershipFindUnique.mockResolvedValue({
+      role: OrganizationRole.ORGANIZATION_OWNER
+    });
+
+    const response = await request(app)
+      .delete(`/api/v1/organizations/${organizationId}/members/${ownerId}`)
+      .set("Authorization", `Bearer ${bearerToken()}`);
+
+    expect(response.status).toBe(400);
+    expect(mocks.membershipDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("does not allow an owner to remove another organization owner", async () => {
+    mocks.membershipFindUnique
+      .mockResolvedValueOnce({ role: OrganizationRole.ORGANIZATION_OWNER })
+      .mockResolvedValueOnce({ role: OrganizationRole.ORGANIZATION_OWNER });
+
+    const response = await request(app)
+      .delete(`/api/v1/organizations/${organizationId}/members/other-owner`)
+      .set("Authorization", `Bearer ${bearerToken()}`);
+
+    expect(response.status).toBe(409);
+    expect(mocks.membershipDeleteMany).toHaveBeenCalledOnce();
+    expect(mocks.projectMembershipDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("restricts organization member removal to owners", async () => {
+    mocks.membershipFindUnique.mockResolvedValue({
+      role: OrganizationRole.TEAM_MEMBER
+    });
+
+    const response = await request(app)
+      .delete(`/api/v1/organizations/${organizationId}/members/member-user`)
+      .set("Authorization", `Bearer ${bearerToken()}`);
+
+    expect(response.status).toBe(403);
+    expect(mocks.membershipDeleteMany).not.toHaveBeenCalled();
   });
 
   it("returns not found if ownership changes before the update is applied", async () => {

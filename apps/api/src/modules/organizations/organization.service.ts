@@ -16,6 +16,29 @@ export const organizationService = {
     return organizationRepository.findMembers(organizationId);
   },
 
+  async removeMember(
+    organizationId: string,
+    actorId: string,
+    memberUserId: string,
+    transaction?: Prisma.TransactionClient
+  ) {
+    if (actorId === memberUserId) {
+      throw new AppError("You cannot remove your own organization membership.", 400);
+    }
+
+    const result = await organizationRepository.removeMember(
+      organizationId,
+      memberUserId,
+      transaction
+    );
+    if (result.status === "owner") {
+      throw new AppError("Organization owners cannot be removed.", 409);
+    }
+    if (result.status === "not_found") {
+      throw new AppError("Organization member not found.", 404);
+    }
+  },
+
   async getForUser(organizationId: string, userId: string) {
     const organization = await organizationRepository.findByIdForUser(organizationId, userId);
     if (!organization) {

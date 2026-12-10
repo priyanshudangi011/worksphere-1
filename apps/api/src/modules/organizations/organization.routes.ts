@@ -30,6 +30,11 @@ organizationRouter.get(
   requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
   organizationController.listMembers
 );
+organizationRouter.delete(
+  "/:organizationId/members/:userId",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  organizationController.removeMember
+);
 organizationRouter.get(
   "/:organizationId",
   requireOrganizationRole(...allOrganizationRoles),

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: priyanshudangi-worksphere-1-web
+    name: worksphere-1-web
     runtime: docker
     region: singapore
     plan: free
@@ -30,7 +30,7 @@ services:
       - key: WEB_ORIGIN
         fromService:
           type: web
-          name: priyanshudangi-worksphere-1-web
+          name: worksphere-1-web
           envVarKey: RENDER_EXTERNAL_URL
       - key: DATABASE_URL
         fromDatabase:

@@ -79,6 +79,18 @@ export const projectRepository = {
     });
   },
 
+  listMembers(organizationId: string, projectId: string) {
+    return prisma.projectMembership.findMany({
+      where: { projectId, project: { organizationId } },
+      select: {
+        userId: true,
+        role: true,
+        user: { select: { name: true, email: true } }
+      },
+      orderBy: { user: { name: "asc" } }
+    });
+  },
+
   update(
     organizationId: string,
     projectId: string,

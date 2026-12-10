@@ -14,21 +14,26 @@ const linksByRole: Record<UserRole, SidebarLink[]> = {
     { label: "Overview", target: "overview" },
     { label: "Organizations", target: "organizations" },
     { label: "Users", target: "team" },
-    { label: "Platform reports", target: "reports" }
+    { label: "Platform reports", target: "reports" },
+    { label: "Queue & outbox", target: "jobs" }
   ],
   ORGANIZATION_OWNER: [
     { label: "Overview", target: "overview" },
+    { label: "Organization settings", target: "organization-settings" },
     { label: "Projects", target: "projects" },
-    { label: "Team members", target: "team" },
+    { label: "Organization members", target: "members" },
+    { label: "Teams", target: "team" },
     { label: "Invitations", target: "invitations" },
-    { label: "Analytics", target: "reports" }
+    { label: "Analytics", target: "reports" },
+    { label: "Workflows", target: "workflows" }
   ],
   PROJECT_MANAGER: [
     { label: "Overview", target: "overview" },
     { label: "Projects", target: "projects" },
     { label: "Milestones", target: "milestones" },
     { label: "Tasks", target: "tasks" },
-    { label: "Team progress", target: "team" }
+    { label: "Team progress", target: "team" },
+    { label: "Workflows", target: "workflows" }
   ],
   TEAM_MEMBER: [
     { label: "Overview", target: "overview" },
@@ -102,9 +107,9 @@ export function RoleSidebar({ role, organizationId, open, onClose }: RoleSidebar
           })}
         </nav>
         <div className="mt-auto rounded-xl border border-slate-200 p-4">
-          <p className="text-sm font-semibold">Demo workspace</p>
+          <p className="text-sm font-semibold">Live workspace</p>
           <p className="mt-1 text-xs leading-5 text-slate-500">
-            Sample dashboard content. Changes are not saved to the API.
+            Dashboard data is loaded from WorkSphere services, and changes are saved through the API.
           </p>
         </div>
       </aside>

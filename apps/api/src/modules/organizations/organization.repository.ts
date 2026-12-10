@@ -74,6 +74,43 @@ export const organizationRepository = {
     });
   },
 
+  removeMember(
+    organizationId: string,
+    userId: string,
+    tx?: Prisma.TransactionClient
+  ) {
+    return withTransaction(tx, async (transaction) => {
+      const deleted = await transaction.organizationMembership.deleteMany({
+        where: {
+          organizationId,
+          userId,
+          role: { not: OrganizationRole.ORGANIZATION_OWNER }
+        }
+      });
+
+      if (deleted.count === 0) {
+        const membership = await transaction.organizationMembership.findUnique({
+          where: { organizationId_userId: { organizationId, userId } },
+          select: { role: true }
+        });
+        return membership ? { status: "owner" as const } : { status: "not_found" as const };
+      }
+
+      await transaction.projectMembership.deleteMany({
+        where: { userId, project: { organizationId } }
+      });
+      await transaction.teamMembership.deleteMany({
+        where: { userId, team: { organizationId } }
+      });
+      await transaction.task.updateMany({
+        where: { assigneeId: userId, project: { organizationId } },
+        data: { assigneeId: null }
+      });
+
+      return { status: "removed" as const };
+    });
+  },
+
   updateForOwner(
     organizationId: string,
     userId: string,

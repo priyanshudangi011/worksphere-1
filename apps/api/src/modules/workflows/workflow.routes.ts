@@ -8,9 +8,30 @@ import { createWorkflowSchema, updateWorkflowSchema } from "./workflow.schemas.j
 export const workflowRouter = Router({ mergeParams: true });
 
 workflowRouter.use(authenticate);
-workflowRouter.use(requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER));
-workflowRouter.get("/", workflowController.list);
-workflowRouter.post("/", validateBody(createWorkflowSchema), workflowController.create);
-workflowRouter.patch("/:workflowId", validateBody(updateWorkflowSchema), workflowController.update);
-workflowRouter.delete("/:workflowId", workflowController.delete);
-workflowRouter.get("/:workflowId/executions", workflowController.listExecutions);
+workflowRouter.get(
+  "/",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER, OrganizationRole.PROJECT_MANAGER),
+  workflowController.list
+);
+workflowRouter.post(
+  "/",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  validateBody(createWorkflowSchema),
+  workflowController.create
+);
+workflowRouter.patch(
+  "/:workflowId",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  validateBody(updateWorkflowSchema),
+  workflowController.update
+);
+workflowRouter.delete(
+  "/:workflowId",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  workflowController.delete
+);
+workflowRouter.get(
+  "/:workflowId/executions",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  workflowController.listExecutions
+);

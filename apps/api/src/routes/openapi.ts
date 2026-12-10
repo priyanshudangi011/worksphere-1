@@ -8,6 +8,12 @@ const featurePaths: Record<string, Record<string, string>> = {
   "/api/v1/notifications": { get: "List the caller's notifications" },
   "/api/v1/notifications/{notificationId}/read": { patch: "Mark a notification as read" },
   "/api/v1/notifications/{notificationId}/unread": { patch: "Mark a notification as unread" },
+  "/api/v1/organizations/{organizationId}/members": {
+    get: "List organization members"
+  },
+  "/api/v1/organizations/{organizationId}/members/{userId}": {
+    delete: "Remove an organization member"
+  },
   "/api/v1/organizations/{organizationId}/teams": {
     get: "List organization teams",
     post: "Create an organization team"
@@ -39,6 +45,7 @@ const featurePaths: Record<string, Record<string, string>> = {
     delete: "Delete a project"
   },
   "/api/v1/organizations/{organizationId}/projects/{projectId}/members": {
+    get: "List project members for project managers",
     put: "Add a project member"
   },
   "/api/v1/organizations/{organizationId}/projects/{projectId}/members/{userId}": {
@@ -155,6 +162,50 @@ openApiRouter.get("/", (_request, response) => {
           security: sessionSecurity,
           responses: {
             "200": { description: "Queue and durable outbox counts." },
+            "401": { description: "Authentication is missing or invalid." },
+            "403": { description: "Platform administrator permission is required." }
+          }
+        }
+      },
+      "/api/v1/admin/summary": {
+        get: {
+          summary: "Get platform-wide record counts",
+          security: sessionSecurity,
+          responses: {
+            "200": { description: "User, organization, project, and task counts." },
+            "401": { description: "Authentication is missing or invalid." },
+            "403": { description: "Platform administrator permission is required." }
+          }
+        }
+      },
+      "/api/v1/admin/organizations": {
+        get: {
+          summary: "List organizations for platform administration",
+          security: sessionSecurity,
+          responses: {
+            "200": { description: "Paginated organization metadata and counts." },
+            "401": { description: "Authentication is missing or invalid." },
+            "403": { description: "Platform administrator permission is required." }
+          }
+        }
+      },
+      "/api/v1/admin/users": {
+        get: {
+          summary: "List users for platform administration",
+          security: sessionSecurity,
+          responses: {
+            "200": { description: "Paginated safe user metadata." },
+            "401": { description: "Authentication is missing or invalid." },
+            "403": { description: "Platform administrator permission is required." }
+          }
+        }
+      },
+      "/api/v1/admin/jobs/outbox/failed": {
+        get: {
+          summary: "List failed outbox events",
+          security: sessionSecurity,
+          responses: {
+            "200": { description: "Failed outbox events available for retry." },
             "401": { description: "Authentication is missing or invalid." },
             "403": { description: "Platform administrator permission is required." }
           }

@@ -18,6 +18,14 @@ function getOrganizationId(request: Request) {
   return organizationId;
 }
 
+function getMemberUserId(request: Request) {
+  const memberUserId = request.params.userId;
+  if (typeof memberUserId !== "string" || !memberUserId) {
+    throw new AppError("Organization member is required.", 400);
+  }
+  return memberUserId;
+}
+
 export const organizationController = {
   async create(request: Request, response: Response) {
     const userId = getUserId(request);
@@ -42,6 +50,28 @@ export const organizationController = {
   async listMembers(request: Request, response: Response) {
     const members = await organizationService.listMembers(getOrganizationId(request));
     response.status(200).json({ members });
+  },
+
+  async removeMember(request: Request, response: Response) {
+    const userId = getUserId(request);
+    const organizationId = getOrganizationId(request);
+    const memberUserId = getMemberUserId(request);
+    await auditedMutation(
+      (transaction) => organizationService.removeMember(
+        organizationId,
+        userId,
+        memberUserId,
+        transaction
+      ),
+      () => ({
+        organizationId,
+        actorId: userId,
+        action: "organization.member_removed",
+        resourceType: "organization_membership",
+        resourceId: memberUserId
+      })
+    );
+    response.status(204).end();
   },
 
   async getById(request: Request, response: Response) {

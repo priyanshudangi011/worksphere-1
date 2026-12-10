@@ -8,12 +8,18 @@ import {
   uploadFile
 } from "@/lib/api";
 import type { DashboardSession } from "@/lib/auth";
+import { getAssignedTasksWithDueDates } from "@/lib/task-calendar";
+import { OrganizationSettings } from "@/components/OrganizationSettings";
+import { WorkflowManagement } from "@/components/WorkflowManagement";
+import { AuditActivityPanel } from "@/components/AuditActivityPanel";
+import { PlatformAdminDashboard } from "@/components/PlatformAdminDashboard";
 
 type Project = {
   id: string;
+  projectId: string;
   name: string;
   description: string | null;
-  status: string;
+  status: "PLANNING" | "ACTIVE" | "ON_HOLD" | "COMPLETED" | "ARCHIVED";
   dueAt: string | null;
   _count: { tasks: number; milestones: number; members: number };
 };
@@ -21,6 +27,7 @@ type Project = {
 type Task = {
   id: string;
   title: string;
+  description: string | null;
   status: "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | "BLOCKED";
   priority: string;
   dueAt: string | null;
@@ -28,6 +35,8 @@ type Task = {
   assignee: { id: string; name: string; email: string } | null;
   _count: { subtasks: number; comments: number; attachments: number };
 };
+
+type OrganizationTask = Task & { projectId: string };
 
 type Invitation = {
   id: string;
@@ -44,15 +53,6 @@ type Notification = {
   title: string;
   body: string;
   readAt: string | null;
-  createdAt: string;
-};
-
-type AuditEvent = {
-  id: string;
-  actor: { name: string } | null;
-  action: string;
-  resourceType: string;
-  resourceId: string;
   createdAt: string;
 };
 
@@ -73,6 +73,11 @@ type JobStatus = {
 type OrganizationMember = {
   userId: string;
   role: string;
+  user: { name: string; email: string };
+};
+type ProjectMember = {
+  userId: string;
+  role: "PROJECT_MANAGER" | "MEMBER";
   user: { name: string; email: string };
 };
 type Team = {
@@ -102,12 +107,31 @@ const taskStatuses: Task["status"][] = [
   "DONE",
   "BLOCKED"
 ];
+const projectStatuses: Project["status"][] = [
+  "PLANNING",
+  "ACTIVE",
+  "ON_HOLD",
+  "COMPLETED",
+  "ARCHIVED"
+];
 
 function dateLabel(value: string | null) {
   if (!value) {
     return "No due date";
   }
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value));
+}
+
+function dateTimeInputValue(value: string | null) {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function dateTimeIsoValue(value: string) {
+  return value ? new Date(value).toISOString() : null;
 }
 
 function InlineError({ message }: { message: string }) {
@@ -326,6 +350,22 @@ function ProjectMilestones({
     }
   }
 
+  async function deleteMilestone(milestone: Milestone) {
+    if (!window.confirm(`Delete the milestone "${milestone.title}"?`)) {
+      return;
+    }
+    setError("");
+    try {
+      await apiRequest(
+        `${organizationPath}/projects/${encodeURIComponent(projectId)}/milestones/${encodeURIComponent(milestone.id)}`,
+        { method: "DELETE" }
+      );
+      setMilestones((current) => current.filter((item) => item.id !== milestone.id));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to delete milestone.");
+    }
+  }
+
   return (
     <section className="mt-4 rounded-lg border border-slate-200 p-4">
       <h3 className="text-sm font-semibold">Milestones</h3>
@@ -348,22 +388,30 @@ function ProjectMilestones({
       ) : null}
       <ul className="mt-3 divide-y divide-slate-100">
         {milestones.map((milestone) => (
-          <li key={milestone.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+          <li key={milestone.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
             <span>{milestone.title}{milestone.dueAt ? ` · ${dateLabel(milestone.dueAt)}` : ""}</span>
             {canManage ? (
-              <label className="sr-only" htmlFor={`milestone-status-${milestone.id}`}>Status for {milestone.title}</label>
-            ) : null}
-            {canManage ? (
-              <select
-                id={`milestone-status-${milestone.id}`}
-                value={milestone.status}
-                onChange={(event) => void updateMilestone(milestone, event.target.value as Milestone["status"])}
-                className="rounded border border-slate-200 px-2 py-1 text-xs"
-              >
-                {["PLANNED", "IN_PROGRESS", "COMPLETED", "BLOCKED"].map((status) => (
-                  <option key={status}>{status}</option>
-                ))}
-              </select>
+              <div className="flex items-center gap-2">
+                <label className="sr-only" htmlFor={`milestone-status-${milestone.id}`}>Status for {milestone.title}</label>
+                <select
+                  id={`milestone-status-${milestone.id}`}
+                  value={milestone.status}
+                  onChange={(event) => void updateMilestone(milestone, event.target.value as Milestone["status"])}
+                  className="rounded border border-slate-200 px-2 py-1 text-xs"
+                >
+                  {["PLANNED", "IN_PROGRESS", "COMPLETED", "BLOCKED"].map((status) => (
+                    <option key={status}>{status}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void deleteMilestone(milestone)}
+                  className="text-xs font-medium text-red-700 hover:underline"
+                  aria-label={`Delete milestone ${milestone.title}`}
+                >
+                  Delete
+                </button>
+              </div>
             ) : <span className="text-xs text-slate-500">{milestone.status}</span>}
           </li>
         ))}
@@ -373,25 +421,187 @@ function ProjectMilestones({
   );
 }
 
+function TaskEditor({
+  organizationPath,
+  projectId,
+  task,
+  projectMembers,
+  membersLoaded,
+  onUpdated,
+  onDeleted
+}: {
+  organizationPath: string;
+  projectId: string;
+  task: Task;
+  projectMembers: ProjectMember[];
+  membersLoaded: boolean;
+  onUpdated: (task: Task) => void;
+  onDeleted: (taskId: string) => void;
+}) {
+  const [title, setTitle] = useState(task.title);
+  const [description, setDescription] = useState(task.description ?? "");
+  const [priority, setPriority] = useState(task.priority);
+  const [assigneeId, setAssigneeId] = useState(task.assigneeId ?? "");
+  const [dueAt, setDueAt] = useState(dateTimeInputValue(task.dueAt));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function saveTask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const { task: updated } = await apiRequest<{ task: Task }>(
+        `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`,
+        {
+          method: "PATCH",
+          body: jsonBody({
+            title: title.trim(),
+            description: description.trim() || null,
+            priority,
+            assigneeId: assigneeId || null,
+            dueAt: dateTimeIsoValue(dueAt)
+          })
+        }
+      );
+      onUpdated(updated);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to update task.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteTask() {
+    if (!window.confirm(`Delete the task "${task.title}" and its subtasks?`)) {
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await apiRequest(
+        `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`,
+        { method: "DELETE" }
+      );
+      onDeleted(task.id);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to delete task.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <details className="w-full">
+      <summary className="cursor-pointer text-xs font-medium text-indigo-700">Edit task</summary>
+      <form onSubmit={saveTask} className="mt-3 grid gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-2">
+        <label className="text-xs font-medium text-slate-700">
+          Title
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            required
+            minLength={2}
+            maxLength={200}
+            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+          />
+        </label>
+        <label className="text-xs font-medium text-slate-700">
+          Priority
+          <select
+            value={priority}
+            onChange={(event) => setPriority(event.target.value)}
+            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+          >
+            {["LOW", "MEDIUM", "HIGH", "URGENT"].map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-700">
+          Assignee
+          <select
+            value={assigneeId}
+            onChange={(event) => setAssigneeId(event.target.value)}
+            disabled={!membersLoaded}
+            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm disabled:opacity-60"
+          >
+            <option value="">Unassigned</option>
+            {projectMembers.map((member) => (
+              <option key={member.userId} value={member.userId}>{member.user.name} · {member.role.replaceAll("_", " ").toLowerCase()}</option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-700">
+          Due date
+          <input
+            type="datetime-local"
+            value={dueAt}
+            onChange={(event) => setDueAt(event.target.value)}
+            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+          />
+        </label>
+        <label className="text-xs font-medium text-slate-700 sm:col-span-2">
+          Description
+          <textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            maxLength={10000}
+            rows={2}
+            className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+          />
+        </label>
+        {!membersLoaded ? <p className="text-xs text-slate-500" role="status">Loading project members…</p> : null}
+        {error ? <p className="text-xs text-red-700 sm:col-span-2" role="alert">{error}</p> : null}
+        <div className="flex gap-3 sm:col-span-2">
+          <button
+            disabled={saving || !membersLoaded}
+            className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+          >
+            {saving ? "Saving…" : "Save task"}
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void deleteTask()}
+            className="text-xs font-semibold text-red-700 hover:underline disabled:opacity-60"
+          >
+            Delete task
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
 export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tasksProjectId, setTasksProjectId] = useState("");
+  const [organizationTasks, setOrganizationTasks] = useState<OrganizationTask[]>([]);
+  const [organizationTasksLoaded, setOrganizationTasksLoaded] = useState(false);
+  const [organizationTasksLoading, setOrganizationTasksLoading] = useState(false);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [organizationMembers, setOrganizationMembers] = useState<OrganizationMember[]>([]);
+  const [projectMembers, setProjectMembers] = useState<ProjectMember[]>([]);
+  const [projectMembersProjectId, setProjectMembersProjectId] = useState("");
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
   const [projectName, setProjectName] = useState("");
   const [taskTitle, setTaskTitle] = useState("");
+  const [taskAssigneeId, setTaskAssigneeId] = useState("");
+  const [taskDueAt, setTaskDueAt] = useState("");
+  const [editingProject, setEditingProject] = useState(false);
+  const [projectEditName, setProjectEditName] = useState("");
+  const [projectEditDescription, setProjectEditDescription] = useState("");
+  const [projectEditStatus, setProjectEditStatus] = useState<Project["status"]>("PLANNING");
+  const [projectEditDueAt, setProjectEditDueAt] = useState("");
   const [invitationEmail, setInvitationEmail] = useState("");
   const [invitationRole, setInvitationRole] = useState("TEAM_MEMBER");
   const [teamName, setTeamName] = useState("");
   const [invitationToken, setInvitationToken] = useState("");
   const [loading, setLoading] = useState(true);
+  const [removingMemberId, setRemovingMemberId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -401,6 +611,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     : "";
   const canManage = session.role === "ORGANIZATION_OWNER" || session.role === "PROJECT_MANAGER";
   const isOwner = session.role === "ORGANIZATION_OWNER";
+  const canViewWorkflows = isOwner || session.role === "PROJECT_MANAGER";
   const canViewAudit = isOwner || session.role === "AUDITOR";
 
   useEffect(() => {
@@ -426,8 +637,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           analyticsResult,
           teamResult,
           memberResult,
-          invitationResult,
-          auditResult
+          invitationResult
         ] = await Promise.all([
           apiRequest<{ projects: Project[] }>(`${organizationPath}/projects`),
           apiRequest<{ notifications: Notification[] }>(
@@ -440,10 +650,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
             : Promise.resolve({ members: [] }),
           isOwner
             ? apiRequest<{ invitations: Invitation[] }>(`${organizationPath}/invitations`)
-            : Promise.resolve({ invitations: [] }),
-          canViewAudit
-            ? apiRequest<{ events: AuditEvent[] }>(`${organizationPath}/audit-logs?pageSize=25`)
-            : Promise.resolve({ events: [] })
+            : Promise.resolve({ invitations: [] })
         ]);
         if (active) {
           setProjects(projectResult.projects);
@@ -457,7 +664,6 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           setTeams(teamResult.teams);
           setOrganizationMembers(memberResult.members);
           setInvitations(invitationResult.invitations);
-          setAuditEvents(auditResult.events);
         }
       } catch (requestError) {
         if (active) {
@@ -473,7 +679,59 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     return () => {
       active = false;
     };
-  }, [organizationId, organizationPath, session.role, isOwner, canViewAudit]);
+  }, [organizationId, organizationPath, session.role, isOwner, canViewAudit, canViewWorkflows]);
+
+  useEffect(() => {
+    if (!organizationPath || (session.role !== "TEAM_MEMBER" && session.role !== "PROJECT_MANAGER")) {
+      return;
+    }
+    let active = true;
+    async function loadOrganizationTasks() {
+      if (!projects.length) {
+        setOrganizationTasks([]);
+        setOrganizationTasksLoaded(true);
+        setOrganizationTasksLoading(false);
+        return;
+      }
+      setOrganizationTasksLoading(true);
+      setOrganizationTasksLoaded(false);
+      setError("");
+      try {
+        const tasksByProject = await Promise.all(projects.map(async (project) => {
+          const projectTasks: OrganizationTask[] = [];
+          let page = 1;
+          while (true) {
+            const result = await apiRequest<{ tasks: Task[] }>(
+              `${organizationPath}/projects/${encodeURIComponent(project.id)}/tasks?page=${page}&pageSize=100`
+            );
+            projectTasks.push(...result.tasks.map((task) => ({ ...task, projectId: project.id })));
+            if (result.tasks.length < 100) {
+              return projectTasks;
+            }
+            page += 1;
+          }
+        }));
+        if (active) {
+          setOrganizationTasks(tasksByProject.flat());
+          setOrganizationTasksLoaded(true);
+        }
+      } catch (requestError) {
+        if (active) {
+          setError(requestError instanceof Error ? requestError.message : "Unable to load organization task progress.");
+          setOrganizationTasks([]);
+          setOrganizationTasksLoaded(false);
+        }
+      } finally {
+        if (active) {
+          setOrganizationTasksLoading(false);
+        }
+      }
+    }
+    void loadOrganizationTasks();
+    return () => {
+      active = false;
+    };
+  }, [organizationPath, projects, session.role]);
 
   useEffect(() => {
     if (!organizationPath || !selectedProjectId) {
@@ -500,6 +758,90 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       active = false;
     };
   }, [organizationPath, selectedProjectId]);
+
+  useEffect(() => {
+    if (!organizationPath || !selectedProjectId || !canManage) {
+      return;
+    }
+    let active = true;
+    apiRequest<{ members: ProjectMember[] }>(
+      `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/members`
+    )
+      .then(({ members }) => {
+        if (active) {
+          setProjectMembers(members);
+          setProjectMembersProjectId(selectedProjectId);
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (active) {
+          setProjectMembers([]);
+          setProjectMembersProjectId(selectedProjectId);
+          setError(requestError instanceof Error ? requestError.message : "Unable to load project members.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [organizationPath, selectedProjectId, canManage]);
+
+  function startProjectEdit(project: Project) {
+    setProjectEditName(project.name);
+    setProjectEditDescription(project.description ?? "");
+    setProjectEditStatus(project.status);
+    setProjectEditDueAt(dateTimeInputValue(project.dueAt));
+    setEditingProject(true);
+  }
+
+  async function updateProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!organizationPath || !selectedProjectId) {
+      return;
+    }
+    setError("");
+    try {
+      const { project } = await apiRequest<{ project: Project }>(
+        `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}`,
+        {
+          method: "PATCH",
+          body: jsonBody({
+            name: projectEditName.trim(),
+            description: projectEditDescription.trim() || null,
+            status: projectEditStatus,
+            dueAt: dateTimeIsoValue(projectEditDueAt)
+          })
+        }
+      );
+      setProjects((current) => current.map((item) => item.id === project.id ? project : item));
+      setEditingProject(false);
+      setNotice("Project updated.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to update project.");
+    }
+  }
+
+  async function deleteProject() {
+    if (!organizationPath || !selectedProject || !window.confirm(
+      `Delete "${selectedProject.name}" and all its tasks and milestones?`
+    )) {
+      return;
+    }
+    setError("");
+    try {
+      await apiRequest(
+        `${organizationPath}/projects/${encodeURIComponent(selectedProject.id)}`,
+        { method: "DELETE" }
+      );
+      const remainingProjects = projects.filter((project) => project.id !== selectedProject.id);
+      setProjects(remainingProjects);
+      setSelectedProjectId(remainingProjects[0]?.id ?? "");
+      setTasks([]);
+      setTasksProjectId("");
+      setNotice("Project deleted.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to delete project.");
+    }
+  }
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -530,10 +872,19 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     try {
       const { task } = await apiRequest<{ task: Task }>(
         `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/tasks`,
-        { method: "POST", body: jsonBody({ title: taskTitle }) }
+        {
+          method: "POST",
+          body: jsonBody({
+            title: taskTitle,
+            assigneeId: taskAssigneeId || null,
+            dueAt: dateTimeIsoValue(taskDueAt)
+          })
+        }
       );
       setTasks((current) => [task, ...current]);
       setTaskTitle("");
+      setTaskAssigneeId("");
+      setTaskDueAt("");
       setNotice("Task created.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to create task.");
@@ -617,6 +968,45 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     }
   }
 
+  async function updateTeam(teamId: string, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!organizationPath) {
+      return;
+    }
+    const formData = new FormData(event.currentTarget);
+    const name = formData.get("name");
+    if (typeof name !== "string") {
+      return;
+    }
+    setError("");
+    try {
+      const { team } = await apiRequest<{ team: Team }>(
+        `${organizationPath}/teams/${encodeURIComponent(teamId)}`,
+        { method: "PATCH", body: jsonBody({ name }) }
+      );
+      setTeams((current) => current.map((item) => item.id === team.id ? team : item));
+      setNotice("Team updated.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to update team.");
+    }
+  }
+
+  async function deleteTeam(team: Team) {
+    if (!organizationPath || !window.confirm(`Delete the team "${team.name}"?`)) {
+      return;
+    }
+    setError("");
+    try {
+      await apiRequest(`${organizationPath}/teams/${encodeURIComponent(team.id)}`, {
+        method: "DELETE"
+      });
+      setTeams((current) => current.filter((item) => item.id !== team.id));
+      setNotice("Team deleted.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to delete team.");
+    }
+  }
+
   async function addTeamMember(teamId: string, event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!organizationPath) {
@@ -639,6 +1029,45 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       setNotice("Team membership updated.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to update team membership.");
+    }
+  }
+
+  async function removeOrganizationMember(member: OrganizationMember) {
+    if (!organizationPath || !isOwner || member.role === "ORGANIZATION_OWNER") {
+      return;
+    }
+    if (!window.confirm(
+      `Remove ${member.user.name} from this organization? Their project and team memberships will be removed, and their assigned tasks will become unassigned.`
+    )) {
+      return;
+    }
+    setError("");
+    setNotice("");
+    setRemovingMemberId(member.userId);
+    try {
+      await apiRequest(
+        `${organizationPath}/members/${encodeURIComponent(member.userId)}`,
+        { method: "DELETE" }
+      );
+      setOrganizationMembers((current) => current.filter((item) => item.userId !== member.userId));
+      setProjectMembers((current) => current.filter((item) => item.userId !== member.userId));
+      setTeams((current) => current.map((team) => {
+        const members = team.members.filter((item) => item.userId !== member.userId);
+        return { ...team, members, _count: { ...team._count, members: members.length } };
+      }));
+      const unassignTask = (task: Task) => task.assigneeId === member.userId
+        ? { ...task, assigneeId: null, assignee: null }
+        : task;
+      setTasks((current) => current.map(unassignTask));
+      setOrganizationTasks((current) => current.map((task) => ({
+        ...unassignTask(task),
+        projectId: task.projectId
+      })));
+      setNotice(`${member.user.name} was removed from the organization.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to remove organization member.");
+    } finally {
+      setRemovingMemberId("");
     }
   }
 
@@ -711,31 +1140,15 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
   }
 
   if (session.role === "PLATFORM_ADMIN") {
-    return (
-      <main id="overview" className="mx-auto max-w-7xl px-5 py-8 sm:px-8">
-        <h1 className="text-2xl font-bold">Platform operations</h1>
-        <p className="mt-2 text-sm text-slate-500">Live queue and durable outbox counts.</p>
-        <InlineError message={error} />
-        <section className="mt-6 grid gap-4 sm:grid-cols-2">
-          {Object.entries(jobStatus?.jobs ?? {}).map(([status, count]) => (
-            <article key={status} className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-sm capitalize text-slate-500">{status.replace("-", " ")}</p>
-              <p className="mt-2 text-3xl font-bold">{count}</p>
-            </article>
-          ))}
-          {Object.entries(jobStatus?.outbox ?? {}).map(([status, count]) => (
-            <article key={`outbox-${status}`} className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-sm capitalize text-slate-500">Outbox {status}</p>
-              <p className="mt-2 text-3xl font-bold">{count}</p>
-            </article>
-          ))}
-        </section>
-      </main>
-    );
+    return <PlatformAdminDashboard jobStatus={jobStatus} jobError={error} />;
   }
 
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
+  const assignedTasksWithDueDates = getAssignedTasksWithDueDates(
+    organizationTasks,
+    session.userId
+  );
 
   return (
     <main id="overview" className="mx-auto max-w-7xl space-y-8 px-5 py-8 sm:px-8">
@@ -775,6 +1188,22 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
             <p className="text-sm text-slate-600">Completion: <strong>{analytics.task_completion_rate}%</strong></p>
           </div>
         </section>
+      ) : null}
+
+      {isOwner && organizationId ? (
+        <OrganizationSettings
+          key={organizationId}
+          organizationId={organizationId}
+          organizationName={session.organizationName ?? ""}
+        />
+      ) : null}
+
+      {canViewWorkflows ? (
+        <WorkflowManagement
+          organizationPath={organizationPath}
+          canManage={isOwner}
+          canViewExecutions={isOwner}
+        />
       ) : null}
 
       <section id="projects" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -822,6 +1251,79 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
             ))}
           </div>
         ) : <p className="mt-4 text-sm text-slate-500">No projects yet.</p>}
+        {selectedProject && canManage ? (
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            {!editingProject ? (
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => startProjectEdit(selectedProject)}
+                  className="text-xs font-semibold text-indigo-700 hover:underline"
+                >
+                  Edit selected project
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void deleteProject()}
+                  className="text-xs font-semibold text-red-700 hover:underline"
+                >
+                  Delete project
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={updateProject} className="grid gap-3 sm:grid-cols-2">
+                <label className="text-xs font-medium text-slate-700">
+                  Project name
+                  <input
+                    value={projectEditName}
+                    onChange={(event) => setProjectEditName(event.target.value)}
+                    required
+                    minLength={2}
+                    maxLength={150}
+                    className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Status
+                  <select
+                    value={projectEditStatus}
+                    onChange={(event) => setProjectEditStatus(event.target.value as Project["status"])}
+                    className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                  >
+                    {projectStatuses.map((status) => <option key={status}>{status}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Due date
+                  <input
+                    type="datetime-local"
+                    value={projectEditDueAt}
+                    onChange={(event) => setProjectEditDueAt(event.target.value)}
+                    className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Description
+                  <textarea
+                    value={projectEditDescription}
+                    onChange={(event) => setProjectEditDescription(event.target.value)}
+                    maxLength={5000}
+                    rows={2}
+                    className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <div className="flex gap-3 sm:col-span-2">
+                  <button className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
+                    Save project
+                  </button>
+                  <button type="button" onClick={() => setEditingProject(false)} className="text-xs text-slate-600 hover:underline">
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : null}
       </section>
 
       {selectedProject && organizationPath ? (
@@ -839,7 +1341,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           <p className="mt-1 text-sm text-slate-500">Status and assignments are enforced by the API.</p>
         </div>
         {canManage && selectedProject ? (
-          <form onSubmit={createTask} className="mt-4 flex gap-2">
+          <form onSubmit={createTask} className="mt-4 grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
             <label className="sr-only" htmlFor="task-title">New task title</label>
             <input
               id="task-title"
@@ -849,16 +1351,40 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
               minLength={2}
               maxLength={200}
               placeholder="Add a task"
-              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
-            <button className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+            <label className="sr-only" htmlFor="task-assignee">Task assignee</label>
+            <select
+              id="task-assignee"
+              value={taskAssigneeId}
+              onChange={(event) => setTaskAssigneeId(event.target.value)}
+              disabled={projectMembersProjectId !== selectedProjectId}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-60"
+            >
+              <option value="">Unassigned</option>
+              {projectMembers.map((member) => (
+                <option key={member.userId} value={member.userId}>{member.user.name}</option>
+              ))}
+            </select>
+            <label className="sr-only" htmlFor="task-due-date">Task due date</label>
+            <input
+              id="task-due-date"
+              type="datetime-local"
+              value={taskDueAt}
+              onChange={(event) => setTaskDueAt(event.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              disabled={projectMembersProjectId !== selectedProjectId}
+              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+            >
               Add task
             </button>
           </form>
         ) : null}
         <ul className="mt-4 divide-y divide-slate-100">
           {(tasksProjectId === selectedProjectId ? tasks : []).map((task) => (
-            <li key={task.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
+            <li key={task.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:flex-wrap sm:items-center">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{task.title}</p>
                 <p className="mt-1 text-xs text-slate-500">
@@ -907,6 +1433,23 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                   />
                 </>
               ) : null}
+              {canManage && organizationPath ? (
+                <TaskEditor
+                  organizationPath={organizationPath}
+                  projectId={selectedProjectId}
+                  task={task}
+                  projectMembers={projectMembers}
+                  membersLoaded={projectMembersProjectId === selectedProjectId}
+                  onUpdated={(updated) => {
+                    setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+                    setNotice("Task updated.");
+                  }}
+                  onDeleted={(taskId) => {
+                    setTasks((current) => current.filter((item) => item.id !== taskId));
+                    setNotice("Task deleted.");
+                  }}
+                />
+              ) : null}
             </li>
           ))}
           {tasksProjectId !== selectedProjectId || !tasks.length ? (
@@ -920,6 +1463,85 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           ) : null}
         </ul>
       </section>
+
+      {session.role === "TEAM_MEMBER" ? (
+        <section id="calendar" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="font-semibold">My task due dates</h2>
+          <p className="mt-1 text-sm text-slate-500">Assigned tasks across your projects, ordered by due date.</p>
+          {organizationTasksLoading ? (
+            <p className="mt-3 text-sm text-slate-500" role="status">Loading due dates…</p>
+          ) : error && !organizationTasksLoaded ? (
+            <p className="mt-3 text-sm text-red-700" role="alert">Unable to load due dates. See the dashboard error above.</p>
+          ) : assignedTasksWithDueDates.length ? (
+            <ul className="mt-3 divide-y divide-slate-100">
+              {assignedTasksWithDueDates.map((task) => (
+                <li key={task.id} className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <span className="text-sm font-medium">
+                    {task.title}
+                    <span className="ml-2 text-xs font-normal text-slate-500">
+                      {projects.find((project) => project.id === task.projectId)?.name ?? "Project"}
+                    </span>
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {dateLabel(task.dueAt)} · {task.status.replaceAll("_", " ")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-sm text-slate-500">
+              No assigned tasks with due dates across your projects.
+            </p>
+          )}
+        </section>
+      ) : null}
+
+      {session.role === "PROJECT_MANAGER" ? (
+        <section id="team" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="font-semibold">Team progress</h2>
+          <p className="mt-1 text-sm text-slate-500">Assigned task completion by team member across this organization.</p>
+          {organizationTasksLoading ? (
+            <p className="mt-3 text-sm text-slate-500" role="status">Loading team progress…</p>
+          ) : !organizationTasksLoaded ? (
+            <p className="mt-3 text-sm text-red-700" role="alert">Team progress could not be loaded. See the dashboard error above.</p>
+          ) : teams.length ? (
+            <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {teams.map((team) => (
+                <li key={team.id} className="rounded-lg border border-slate-200 p-4">
+                  <h3 className="text-sm font-semibold">{team.name}</h3>
+                  {team.members.length ? (
+                    <ul className="mt-3 space-y-3">
+                      {team.members.map((member) => {
+                        const memberTasks = organizationTasks.filter((task) => task.assigneeId === member.userId);
+                        const completedTasks = memberTasks.filter((task) => task.status === "DONE").length;
+                        const completion = memberTasks.length
+                          ? Math.round((completedTasks / memberTasks.length) * 100)
+                          : 0;
+                        return (
+                          <li key={member.userId}>
+                            <div className="flex justify-between gap-2 text-xs">
+                              <span>{member.user.name}</span>
+                              <span className="text-slate-500">{completedTasks}/{memberTasks.length} done</span>
+                            </div>
+                            <progress
+                              className="mt-1 h-2 w-full accent-indigo-600"
+                              value={completion}
+                              max={100}
+                              aria-label={`${member.user.name}: ${completion}% of assigned tasks complete`}
+                            />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : <p className="mt-3 text-xs text-slate-500">No team members.</p>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm text-slate-500">No teams have been created in this organization.</p>
+          )}
+        </section>
+      ) : null}
 
       {isOwner ? (
         <section id="invitations" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -975,6 +1597,43 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       ) : null}
 
       {isOwner ? (
+        <section id="members" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="font-semibold">Organization members</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Removing a member revokes their organization, project, and team access and unassigns their tasks. Organization owners are protected.
+          </p>
+          <ul className="mt-4 divide-y divide-slate-100">
+            {organizationMembers.map((member) => (
+              <li key={member.userId} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                <div className="text-sm">
+                  <p className="font-medium">{member.user.name}</p>
+                  <p className="text-xs text-slate-500">
+                    {member.user.email} · {member.role.replaceAll("_", " ").toLowerCase()}
+                  </p>
+                </div>
+                {member.role === "ORGANIZATION_OWNER" ? (
+                  <span className="text-xs text-slate-500">Owner protected</span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={removingMemberId === member.userId}
+                    onClick={() => void removeOrganizationMember(member)}
+                    className="text-xs font-semibold text-red-700 hover:underline disabled:opacity-50"
+                    aria-label={`Remove ${member.user.name} from organization`}
+                  >
+                    {removingMemberId === member.userId ? "Removing…" : "Remove from organization"}
+                  </button>
+                )}
+              </li>
+            ))}
+            {!organizationMembers.length ? (
+              <li className="py-3 text-sm text-slate-500">No organization members found.</li>
+            ) : null}
+          </ul>
+        </section>
+      ) : null}
+
+      {isOwner ? (
         <section id="team" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1001,7 +1660,26 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {teams.map((team) => (
               <li key={team.id} className="rounded-lg border border-slate-200 p-4 text-sm">
-                <strong>{team.name}</strong>
+                <form onSubmit={(event) => void updateTeam(team.id, event)} className="flex flex-wrap gap-2">
+                  <label className="sr-only" htmlFor={`team-name-${team.id}`}>Name for {team.name}</label>
+                  <input
+                    id={`team-name-${team.id}`}
+                    name="name"
+                    defaultValue={team.name}
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    className="min-w-0 flex-1 rounded border border-slate-200 px-2 py-1 font-semibold"
+                  />
+                  <button className="rounded border border-slate-200 px-2 py-1 text-xs">Save</button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteTeam(team)}
+                    className="rounded border border-red-200 px-2 py-1 text-xs text-red-700"
+                  >
+                    Delete
+                  </button>
+                </form>
                 <p className="mt-1 text-xs text-slate-500">{team._count.members} members</p>
                 <ul className="mt-3 space-y-2">
                   {team.members.map((member) => (
@@ -1080,19 +1758,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       </section>
 
       {canViewAudit ? (
-        <section id="audit-logs" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">Audit activity</h2>
-          <ul className="mt-3 divide-y divide-slate-100">
-            {auditEvents.map((event) => (
-              <li key={event.id} className="py-3 text-sm">
-                <strong>{event.action}</strong>
-                <span className="text-slate-600"> · {event.resourceType} · {event.actor?.name ?? "System"}</span>
-                <p className="mt-1 text-xs text-slate-400">{dateLabel(event.createdAt)}</p>
-              </li>
-            ))}
-            {!auditEvents.length ? <li className="py-3 text-sm text-slate-500">No audit events yet.</li> : null}
-          </ul>
-        </section>
+        <AuditActivityPanel organizationPath={organizationPath} />
       ) : null}
     </main>
   );

@@ -61,6 +61,14 @@ export const projectController = {
     response.status(200).json({ project });
   },
 
+  async listMembers(request: Request, response: Response) {
+    const members = await projectService.listMembers(
+      getParam(request, "organizationId"),
+      getParam(request, "projectId")
+    );
+    response.status(200).json({ members });
+  },
+
   async update(request: Request, response: Response) {
     const organizationId = getParam(request, "organizationId");
     const projectId = getParam(request, "projectId");

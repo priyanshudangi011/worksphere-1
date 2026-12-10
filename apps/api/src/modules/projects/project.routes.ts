@@ -33,6 +33,12 @@ projectRouter.post(
 );
 projectRouter.use("/:projectId/milestones", milestoneRouter);
 projectRouter.use("/:projectId/tasks", taskRouter);
+projectRouter.get(
+  "/:projectId/members",
+  requireOrganizationRole(...projectManagers),
+  requireProjectAccess,
+  projectController.listMembers
+);
 projectRouter.put(
   "/:projectId/members",
   requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
