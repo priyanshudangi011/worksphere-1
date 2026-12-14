@@ -38,6 +38,15 @@ export const addProjectMemberSchema = z.object({
   role: z.enum(["PROJECT_MANAGER", "MEMBER"])
 }).strict();
 
+export const projectQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  status: projectFields.status,
+  sort: z.enum(["recent", "name", "due"]).default("recent"),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20)
+}).strict();
+export type ProjectQuery = z.infer<typeof projectQuerySchema>;
+
 export const createMilestoneSchema = z.object({
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().max(5000).nullable().optional(),

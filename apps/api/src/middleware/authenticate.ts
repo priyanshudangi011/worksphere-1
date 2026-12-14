@@ -1,8 +1,10 @@
 import type { NextFunction, Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import { OrganizationRole } from "../generated/client.js";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors/app-error.js";
+import { readAccessToken } from "../modules/auth/access-token.js";
+import { accessCredential } from "../modules/auth/session-cookies.js";
+import { sessionRepository } from "../modules/auth/session.repository.js";
 
 declare global {
   namespace Express {
@@ -12,40 +14,17 @@ declare global {
   }
 }
 
-export function authenticate(request: Request, _response: Response, next: NextFunction) {
-  const authorization = request.header("authorization");
-  const [scheme, bearerToken, ...extra] = (authorization ?? "").split(" ");
-  const cookieToken = request.headers.cookie
-    ?.split(";")
-    .map((cookie) => cookie.trim())
-    .find((cookie) => cookie.startsWith("worksphere_access="))
-    ?.slice("worksphere_access=".length);
-  const token = authorization ? bearerToken : cookieToken;
-  const secret = process.env.JWT_SECRET;
-
-  if (
-    (authorization && (scheme !== "Bearer" || !token || extra.length > 0)) ||
-    !token
-  ) {
+export async function authenticate(request: Request, _response: Response, next: NextFunction) {
+  const token = accessCredential(request);
+  if (!token) {
     return next(new AppError("Authentication required.", 401));
   }
-  if (!secret || secret.length < 32) {
-    return next(new Error("JWT_SECRET must be configured with at least 32 characters."));
+  const identity = readAccessToken(token);
+  if (!identity || !await sessionRepository.isActive(identity)) {
+    return next(new AppError("Invalid or expired authentication token.", 401));
   }
-
-  try {
-    const claims = jwt.verify(token, secret, { algorithms: ["HS256"] });
-    if (typeof claims === "string" || typeof claims.sub !== "string") {
-      return next(new AppError("Invalid authentication token.", 401));
-    }
-    request.auth = { userId: claims.sub };
-    return next();
-  } catch (error) {
-    if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.NotBeforeError) {
-      return next(new AppError("Invalid or expired authentication token.", 401));
-    }
-    return next(error);
-  }
+  request.auth = { userId: identity.userId };
+  next();
 }
 
 export function requirePlatformAdmin(request: Request, _response: Response, next: NextFunction) {

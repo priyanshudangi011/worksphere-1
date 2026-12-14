@@ -1,8 +1,9 @@
 import { prisma } from "../../db/prisma.js";
+import type { Prisma } from "../../generated/client.js";
 
 export const userRepository = {
-  create(input: { name: string; email: string; passwordHash: string }) {
-    return prisma.user.create({
+  create(input: { name: string; email: string; passwordHash: string }, transaction?: Prisma.TransactionClient) {
+    return (transaction ?? prisma).user.create({
       data: input,
       select: { id: true, name: true, email: true, platformRole: true }
     });

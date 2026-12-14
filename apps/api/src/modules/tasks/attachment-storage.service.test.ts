@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,10 +30,27 @@ import {
 } from "@aws-sdk/client-s3";
 import { attachmentStorageService } from "./attachment-storage.service.js";
 
+const failures = vi.hoisted(() => ({ interrupted: false }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    writeFile: vi.fn<typeof fs.writeFile>(async (file, data, options) => {
+      if (failures.interrupted) {
+        failures.interrupted = false;
+        await fs.writeFile(file, Buffer.from("partial"), options);
+        throw new Error("Interrupted write");
+      }
+      return fs.writeFile(file, data, options);
+    })
+  };
+});
+
 let storageDir: string;
 
 beforeEach(async () => {
   mockS3Send.mockReset();
+  failures.interrupted = false;
   storageDir = await mkdtemp(path.join(process.cwd(), ".attachment-test-"));
   vi.stubEnv("STORAGE_DIR", storageDir);
   vi.stubEnv("STORAGE_DRIVER", "local");
@@ -170,4 +187,32 @@ describe("attachment storage", () => {
       message: "S3_BUCKET and AWS_REGION are required for S3 attachment storage."
     });
   });
+});
+
+it("does not publish a partial file and permits a complete retry", async () => {
+  failures.interrupted = true;
+  const correct = Buffer.from("complete");
+  await expect(attachmentStorageService.save("attachment", correct)).rejects.toThrow("Interrupted write");
+  expect(await readdir(storageDir)).toEqual([]);
+  await attachmentStorageService.save("attachment", correct);
+  await attachmentStorageService.save("attachment", correct);
+  expect(await readFile(path.join(storageDir, "attachment"))).toEqual(correct);
+  expect(await readdir(storageDir)).toEqual(["attachment"]);
+});
+
+it("publishes only one payload when different simultaneous uploads target the same file", async () => {
+  const results = await Promise.allSettled([
+    attachmentStorageService.save("attachment", Buffer.from("first")),
+    attachmentStorageService.save("attachment", Buffer.from("second"))
+  ]);
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(results).toContainEqual(expect.objectContaining({
+    status: "rejected", reason: expect.objectContaining({ statusCode: 409 })
+  }));
+  expect(await readdir(storageDir)).toEqual(["attachment"]);
+});
+
+it("keeps fresh staged files out of the orphan sweep", async () => {
+  await writeFile(path.join(storageDir, ".upload-test"), "staged");
+  expect(await attachmentStorageService.listStorageKeys()).toEqual([]);
 });

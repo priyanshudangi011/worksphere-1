@@ -19,6 +19,11 @@ organizationInvitationRouter.get(
   requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
   invitationController.list
 );
+organizationInvitationRouter.post(
+  "/:invitationId/resend",
+  requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),
+  invitationController.resend
+);
 organizationInvitationRouter.delete(
   "/:invitationId",
   requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),

@@ -8,7 +8,13 @@ export const analyticsController = {
     if (typeof organizationId !== "string" || !organizationId) {
       throw new AppError("Organization is required.", 400);
     }
-    const summary = await analyticsService.getOrganizationSummary(organizationId);
+    if (!request.auth) {
+      throw new AppError("Authentication required.", 401);
+    }
+    const summary = await analyticsService.getOrganizationSummary(
+      organizationId,
+      request.auth.organizationRole === "TEAM_MEMBER" ? request.auth.userId : undefined
+    );
     response.status(200).json({ summary });
   }
 };

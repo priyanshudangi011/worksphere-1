@@ -1,18 +1,34 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ProjectMembershipPanel, type ProjectMember } from "./ProjectMembershipPanel";
+import { CollectionFilters, CollectionPagination, collectionParams, type CollectionQuery } from "./CollectionControls";
+import { TaskParentPicker } from "./TaskParentPicker";
+import { TaskDetails, type Task } from "./TaskDetails";
 import {
   apiRequest,
-  getApiUrl,
+  ApiRequestError,
+  downloadFile,
   jsonBody,
   uploadFile
 } from "@/lib/api";
-import type { DashboardSession } from "@/lib/auth";
-import { getAssignedTasksWithDueDates } from "@/lib/task-calendar";
+import { roleLabels, type DashboardSession } from "@/lib/auth";
+import { buildTaskCalendar, getAssignedTasksWithDueDates } from "@/lib/task-calendar";
 import { OrganizationSettings } from "@/components/OrganizationSettings";
 import { WorkflowManagement } from "@/components/WorkflowManagement";
 import { AuditActivityPanel } from "@/components/AuditActivityPanel";
 import { PlatformAdminDashboard } from "@/components/PlatformAdminDashboard";
+import { DeliveryAnalytics, type AnalyticsState } from "@/components/DeliveryAnalytics";
+import { useAnalyticsSummary } from "@/lib/analytics-query";
+import { subscribeToWorkspace, type WorkspaceChange } from "@/lib/workspace-events";
+import { QueuedAnalyticsRefresh } from "@/components/QueuedAnalyticsRefresh";
+import { CalendarDays, ClipboardList, Flag, FolderKanban, Mail, Users } from "lucide-react";
+import { WorkspaceNotifications, type WorkspaceNotification } from "./WorkspaceNotifications";
+import { DashboardHeading, DashboardPanelState, ModuleHeading, StatusPill } from "@/components/DashboardOverview";
+import { AuditorOverview, WorkOverview } from "@/components/RoleOverview";
+import { OwnerOverview } from "@/components/OwnerOverview";
+import { focusDashboardSection, useDashboardSection } from "@/lib/dashboard-section";
 
 type Project = {
   id: string;
@@ -22,18 +38,6 @@ type Project = {
   status: "PLANNING" | "ACTIVE" | "ON_HOLD" | "COMPLETED" | "ARCHIVED";
   dueAt: string | null;
   _count: { tasks: number; milestones: number; members: number };
-};
-
-type Task = {
-  id: string;
-  title: string;
-  description: string | null;
-  status: "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | "BLOCKED";
-  priority: string;
-  dueAt: string | null;
-  assigneeId: string | null;
-  assignee: { id: string; name: string; email: string } | null;
-  _count: { subtasks: number; comments: number; attachments: number };
 };
 
 type OrganizationTask = Task & { projectId: string };
@@ -47,24 +51,6 @@ type Invitation = {
   createdAt: string;
 };
 
-type Notification = {
-  id: string;
-  type: string;
-  title: string;
-  body: string;
-  readAt: string | null;
-  createdAt: string;
-};
-
-type AnalyticsSummary = {
-  project_count: number;
-  active_project_count: number;
-  task_count: number;
-  completed_task_count: number;
-  overdue_task_count: number;
-  task_completion_rate: number;
-};
-
 type JobStatus = {
   jobs: Record<string, number>;
   outbox: Record<string, number>;
@@ -73,11 +59,6 @@ type JobStatus = {
 type OrganizationMember = {
   userId: string;
   role: string;
-  user: { name: string; email: string };
-};
-type ProjectMember = {
-  userId: string;
-  role: "PROJECT_MANAGER" | "MEMBER";
   user: { name: string; email: string };
 };
 type Team = {
@@ -186,14 +167,17 @@ function TaskAttachments({
       <ul className="mt-2 space-y-1">
         {attachments.map((attachment) => (
           <li key={attachment.id}>
-            <a
-              href={getApiUrl(
-                `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/attachments/${encodeURIComponent(attachment.id)}/content`
-              )}
-              className="text-xs text-indigo-700 underline"
-            >
+            <button type="button"
+              onClick={() => {
+                setError("");
+                void downloadFile(
+                  `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/attachments/${encodeURIComponent(attachment.id)}/content`,
+                  attachment.originalName
+                ).catch((error: unknown) => setError(error instanceof Error ? error.message : "Unable to download the attachment."));
+              }}
+              className="text-xs text-indigo-700 underline">
               {attachment.originalName} ({Math.ceil(attachment.sizeBytes / 1024)} KB)
-            </a>
+            </button>
           </li>
         ))}
         {!attachments.length && !error ? (
@@ -207,11 +191,13 @@ function TaskAttachments({
 function TaskComments({
   organizationPath,
   projectId,
-  taskId
+  taskId,
+  readOnly
 }: {
   organizationPath: string;
   projectId: string;
   taskId: string;
+  readOnly: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [comments, setComments] = useState<Comment[]>([]);
@@ -272,7 +258,7 @@ function TaskComments({
           <li className="text-xs text-slate-500">No comments yet.</li>
         ) : null}
       </ul>
-      <form onSubmit={addComment} className="mt-2 flex gap-2">
+      {!readOnly && <form onSubmit={addComment} className="mt-2 flex gap-2">
         <label className="sr-only" htmlFor={`comment-${taskId}`}>Add a comment</label>
         <input
           id={`comment-${taskId}`}
@@ -284,7 +270,7 @@ function TaskComments({
           className="min-w-0 rounded border border-slate-200 px-2 py-1 text-xs"
         />
         <button className="rounded border border-slate-200 px-2 py-1 text-xs">Post</button>
-      </form>
+      </form>}
     </details>
   );
 }
@@ -301,29 +287,31 @@ function ProjectMilestones({
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
+  const [loadState, setLoadState] = useState<"loading" | "error" | "ready">("loading");
+  const [revision, setRevision] = useState(0);
+  const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     apiRequest<{ milestones: Milestone[] }>(
-      `${organizationPath}/projects/${encodeURIComponent(projectId)}/milestones`
+      `${organizationPath}/projects/${encodeURIComponent(projectId)}/milestones`, { signal: controller.signal }
     )
       .then(({ milestones: items }) => {
-        if (active) {
+        if (!controller.signal.aborted) {
           setMilestones(items);
+          setLoadState("ready");
         }
       })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setError(requestError instanceof Error ? requestError.message : "Unable to load milestones.");
-        }
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadState("error");
       });
-    return () => {
-      active = false;
-    };
-  }, [organizationPath, projectId]);
+    return () => controller.abort();
+  }, [organizationPath, projectId, revision]);
 
   async function createMilestone(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
+    setPending(true);
     setError("");
     try {
       const { milestone } = await apiRequest<{ milestone: Milestone }>(
@@ -334,10 +322,12 @@ function ProjectMilestones({
       setTitle("");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to create milestone.");
-    }
+    } finally { setPending(false); }
   }
 
   async function updateMilestone(milestone: Milestone, status: Milestone["status"]) {
+    if (pending) return;
+    setPending(true);
     setError("");
     try {
       const { milestone: updated } = await apiRequest<{ milestone: Milestone }>(
@@ -347,13 +337,15 @@ function ProjectMilestones({
       setMilestones((current) => current.map((item) => item.id === updated.id ? updated : item));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to update milestone.");
-    }
+    } finally { setPending(false); }
   }
 
   async function deleteMilestone(milestone: Milestone) {
     if (!window.confirm(`Delete the milestone "${milestone.title}"?`)) {
       return;
     }
+    if (pending) return;
+    setPending(true);
     setError("");
     try {
       await apiRequest(
@@ -363,14 +355,14 @@ function ProjectMilestones({
       setMilestones((current) => current.filter((item) => item.id !== milestone.id));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to delete milestone.");
-    }
+    } finally { setPending(false); }
   }
 
   return (
-    <section className="mt-4 rounded-lg border border-slate-200 p-4">
-      <h3 className="text-sm font-semibold">Milestones</h3>
+    <section className="owner-card min-w-0 p-5 sm:p-6">
+      <ModuleHeading title="Milestones" Icon={Flag} description="Track delivery checkpoints for the selected project." />
       <InlineError message={error} />
-      {canManage ? (
+      {canManage && loadState === "ready" ? (
         <form onSubmit={createMilestone} className="mt-3 flex gap-2">
           <label className="sr-only" htmlFor={`milestone-${projectId}`}>Milestone title</label>
           <input
@@ -383,10 +375,11 @@ function ProjectMilestones({
             placeholder="Add milestone"
             className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
-          <button className="rounded-lg border border-slate-300 px-3 py-2 text-sm">Add</button>
+          <button disabled={pending} className="owner-quick-action disabled:opacity-50">Add</button>
         </form>
       ) : null}
-      <ul className="mt-3 divide-y divide-slate-100">
+      <DashboardPanelState state={loadState} name="milestones" empty="No milestones yet." onRetry={() => { setLoadState("loading"); setRevision(current => current + 1); }}>
+      {milestones.length ? <ul className="mt-3 divide-y divide-slate-100">
         {milestones.map((milestone) => (
           <li key={milestone.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
             <span>{milestone.title}{milestone.dueAt ? ` · ${dateLabel(milestone.dueAt)}` : ""}</span>
@@ -396,6 +389,7 @@ function ProjectMilestones({
                 <select
                   id={`milestone-status-${milestone.id}`}
                   value={milestone.status}
+                  disabled={pending}
                   onChange={(event) => void updateMilestone(milestone, event.target.value as Milestone["status"])}
                   className="rounded border border-slate-200 px-2 py-1 text-xs"
                 >
@@ -405,6 +399,7 @@ function ProjectMilestones({
                 </select>
                 <button
                   type="button"
+                  disabled={pending}
                   onClick={() => void deleteMilestone(milestone)}
                   className="text-xs font-medium text-red-700 hover:underline"
                   aria-label={`Delete milestone ${milestone.title}`}
@@ -412,13 +407,39 @@ function ProjectMilestones({
                   Delete
                 </button>
               </div>
-            ) : <span className="text-xs text-slate-500">{milestone.status}</span>}
+            ) : <StatusPill status={milestone.status} />}
           </li>
         ))}
-        {!milestones.length ? <li className="py-2 text-xs text-slate-500">No milestones yet.</li> : null}
-      </ul>
+      </ul> : null}
+      </DashboardPanelState>
     </section>
   );
+}
+
+function taskDraft(task: Task) {
+  return {
+    title: task.title,
+    description: task.description ?? "",
+    priority: task.priority,
+    assigneeId: task.assigneeId ?? "",
+    parentId: task.parentId ?? "",
+    dueAt: dateTimeInputValue(task.dueAt)
+  };
+}
+
+type TaskDraft = ReturnType<typeof taskDraft>;
+
+const taskDraftLabels: Record<keyof TaskDraft, string> = {
+  title: "Title",
+  description: "Description",
+  priority: "Priority",
+  assigneeId: "Assignee",
+  parentId: "Parent task",
+  dueAt: "Due date"
+};
+
+function changedTaskFields(base: TaskDraft, draft: TaskDraft) {
+  return (Object.keys(draft) as (keyof TaskDraft)[]).filter((field) => draft[field] !== base[field]);
 }
 
 function TaskEditor({
@@ -427,7 +448,9 @@ function TaskEditor({
   task,
   projectMembers,
   membersLoaded,
+  possibleParents,
   onUpdated,
+  onReloaded,
   onDeleted
 }: {
   organizationPath: string;
@@ -435,38 +458,77 @@ function TaskEditor({
   task: Task;
   projectMembers: ProjectMember[];
   membersLoaded: boolean;
+  possibleParents?: readonly Task[];
   onUpdated: (task: Task) => void;
+  onReloaded: (task: Task) => void;
   onDeleted: (taskId: string) => void;
 }) {
-  const [title, setTitle] = useState(task.title);
-  const [description, setDescription] = useState(task.description ?? "");
-  const [priority, setPriority] = useState(task.priority);
-  const [assigneeId, setAssigneeId] = useState(task.assigneeId ?? "");
-  const [dueAt, setDueAt] = useState(dateTimeInputValue(task.dueAt));
+  const [edit, setEdit] = useState<{ base: Task; draft: TaskDraft } | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [reconciled, setReconciled] = useState<(keyof TaskDraft)[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const base = edit?.base ?? task;
+  const draft = edit?.draft ?? taskDraft(task);
+  const changed = changedTaskFields(taskDraft(base), draft);
+  const taskPath = `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`;
+
+  function changeField<Field extends keyof TaskDraft>(field: Field, value: TaskDraft[Field]) {
+    setEdit({ base, draft: { ...draft, [field]: value } });
+  }
 
   async function saveTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (conflict || changed.length === 0) {
+      return;
+    }
     setSaving(true);
     setError("");
     try {
-      const { task: updated } = await apiRequest<{ task: Task }>(
-        `${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`,
-        {
-          method: "PATCH",
-          body: jsonBody({
-            title: title.trim(),
-            description: description.trim() || null,
-            priority,
-            assigneeId: assigneeId || null,
-            dueAt: dateTimeIsoValue(dueAt)
-          })
-        }
-      );
+      const values = {
+        title: draft.title.trim(),
+        description: draft.description.trim() || null,
+        priority: draft.priority,
+        assigneeId: draft.assigneeId || null,
+        parentId: draft.parentId || null,
+        dueAt: dateTimeIsoValue(draft.dueAt)
+      };
+      const { task: updated } = await apiRequest<{ task: Task }>(taskPath, {
+        method: "PATCH",
+        body: jsonBody({
+          ...Object.fromEntries(changed.map((field) => [field, values[field]])),
+          version: base.version
+        })
+      });
+      setEdit(null);
+      setReconciled(null);
       onUpdated(updated);
     } catch (requestError) {
+      if (requestError instanceof ApiRequestError && requestError.status === 409) {
+        setConflict(true);
+      }
       setError(requestError instanceof Error ? requestError.message : "Unable to update task.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reloadTask() {
+    setSaving(true);
+    setError("");
+    try {
+      const { task: latest } = await apiRequest<{ task: Task }>(taskPath, { cache: "no-store" });
+      const latestDraft = taskDraft(latest);
+      const serverChanges = changedTaskFields(taskDraft(base), latestDraft);
+      setEdit({
+        base: latest,
+        draft: { ...latestDraft, ...Object.fromEntries(changed.map((field) => [field, draft[field]])) }
+      });
+      setReconciled(changed.filter((field) => serverChanges.includes(field) && draft[field] !== latestDraft[field]));
+      setConflict(false);
+      onReloaded(latest);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to reload task.");
     } finally {
       setSaving(false);
     }
@@ -497,8 +559,9 @@ function TaskEditor({
         <label className="text-xs font-medium text-slate-700">
           Title
           <input
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            value={draft.title}
+            disabled={saving}
+            onChange={(event) => changeField("title", event.target.value)}
             required
             minLength={2}
             maxLength={200}
@@ -508,8 +571,9 @@ function TaskEditor({
         <label className="text-xs font-medium text-slate-700">
           Priority
           <select
-            value={priority}
-            onChange={(event) => setPriority(event.target.value)}
+            value={draft.priority}
+            disabled={saving}
+            onChange={(event) => changeField("priority", event.target.value as Task["priority"])}
             className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
           >
             {["LOW", "MEDIUM", "HIGH", "URGENT"].map((value) => <option key={value}>{value}</option>)}
@@ -518,9 +582,9 @@ function TaskEditor({
         <label className="text-xs font-medium text-slate-700">
           Assignee
           <select
-            value={assigneeId}
-            onChange={(event) => setAssigneeId(event.target.value)}
-            disabled={!membersLoaded}
+            value={draft.assigneeId}
+            onChange={(event) => changeField("assigneeId", event.target.value)}
+            disabled={saving || !membersLoaded}
             className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm disabled:opacity-60"
           >
             <option value="">Unassigned</option>
@@ -529,20 +593,26 @@ function TaskEditor({
             ))}
           </select>
         </label>
+        {possibleParents && <TaskParentPicker collectionPath={`${organizationPath}/projects/${encodeURIComponent(projectId)}/tasks`}
+          taskId={task.id} value={draft.parentId} disabled={saving}
+          currentLabel={possibleParents.find(parent => parent.id === draft.parentId)?.title}
+          onChange={id => changeField("parentId", id)} />}
         <label className="text-xs font-medium text-slate-700">
           Due date
           <input
             type="datetime-local"
-            value={dueAt}
-            onChange={(event) => setDueAt(event.target.value)}
+            value={draft.dueAt}
+            disabled={saving}
+            onChange={(event) => changeField("dueAt", event.target.value)}
             className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
           />
         </label>
         <label className="text-xs font-medium text-slate-700 sm:col-span-2">
           Description
           <textarea
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
+            value={draft.description}
+            disabled={saving}
+            onChange={(event) => changeField("description", event.target.value)}
             maxLength={10000}
             rows={2}
             className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
@@ -550,9 +620,36 @@ function TaskEditor({
         </label>
         {!membersLoaded ? <p className="text-xs text-slate-500" role="status">Loading project members…</p> : null}
         {error ? <p className="text-xs text-red-700 sm:col-span-2" role="alert">{error}</p> : null}
+        {conflict ? (
+          <button type="button" disabled={saving} onClick={() => void reloadTask()}
+            className="text-left text-xs font-semibold text-indigo-700 sm:col-span-2">
+            Reload latest task and review draft
+          </button>
+        ) : null}
+        {reconciled && !conflict ? (
+          <div className="text-xs text-slate-700 sm:col-span-2" role="status">
+            <p>Latest task loaded. Review your draft before saving.</p>
+            {reconciled.length ? (
+              <ul className="list-disc pl-4">
+                {reconciled.map((field) => (
+                  <li key={field}>
+                    {taskDraftLabels[field]} on server: {field === "assigneeId"
+                      ? base.assignee?.name ?? "Unassigned"
+                      : field === "parentId" ? (possibleParents?.find(parent => parent.id === base.parentId)?.title ?? (base.parentId ? "Parent outside loaded tasks" : "No parent"))
+                      : taskDraft(base)[field] || "Empty"}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <button type="button" disabled={saving} onClick={() => { setEdit(null); setReconciled(null); }}
+              className="font-semibold text-indigo-700">
+              Discard draft
+            </button>
+          </div>
+        ) : null}
         <div className="flex gap-3 sm:col-span-2">
           <button
-            disabled={saving || !membersLoaded}
+            disabled={saving || conflict || (!membersLoaded && changed.includes("assigneeId")) || changed.length === 0}
             className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
           >
             {saving ? "Saving…" : "Save task"}
@@ -571,21 +668,32 @@ function TaskEditor({
   );
 }
 
-export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
+export function WorkspaceDashboard({ session, onUnreadChange }: {
+  session: DashboardSession;
+  onUnreadChange?: (unread: number | undefined) => void;
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectQuery, setProjectQuery] = useState<CollectionQuery>({ page: 1 });
+  const [taskQueryState, setTaskQuery] = useState<{ projectId: string; query: CollectionQuery }>();
+  const [taskPageKey, setTaskPageKey] = useState("");
+  const [hasMoreTasks, setHasMoreTasks] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [statusActions, setStatusActions] = useState<
+    Partial<Record<string, "saving" | "conflict" | "reloading">>
+  >({});
   const [tasksProjectId, setTasksProjectId] = useState("");
+  const [taskErrorProjectId, setTaskErrorProjectId] = useState("");
   const [organizationTasks, setOrganizationTasks] = useState<OrganizationTask[]>([]);
+  const [organizationTasksError, setOrganizationTasksError] = useState("");
   const [organizationTasksLoaded, setOrganizationTasksLoaded] = useState(false);
   const [organizationTasksLoading, setOrganizationTasksLoading] = useState(false);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [notifications, setNotifications] = useState<WorkspaceNotification[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [organizationMembers, setOrganizationMembers] = useState<OrganizationMember[]>([]);
-  const [projectMembers, setProjectMembers] = useState<ProjectMember[]>([]);
-  const [projectMembersProjectId, setProjectMembersProjectId] = useState("");
-  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [detailSelection, setDetailSelection] = useState<{ projectId: string; taskId: string }>();
+  const detailTrigger = useRef<HTMLButtonElement>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
   const [projectName, setProjectName] = useState("");
   const [taskTitle, setTaskTitle] = useState("");
@@ -600,7 +708,10 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
   const [invitationRole, setInvitationRole] = useState("TEAM_MEMBER");
   const [teamName, setTeamName] = useState("");
   const [invitationToken, setInvitationToken] = useState("");
+  const [resendingInvitationId, setResendingInvitationId] = useState("");
   const [loading, setLoading] = useState(true);
+  const [workspaceLoadRevision, setWorkspaceLoadRevision] = useState(0);
+  const [workspaceAvailable, setWorkspaceAvailable] = useState(false);
   const [removingMemberId, setRemovingMemberId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -611,8 +722,45 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     : "";
   const canManage = session.role === "ORGANIZATION_OWNER" || session.role === "PROJECT_MANAGER";
   const isOwner = session.role === "ORGANIZATION_OWNER";
+  const isAuditor = session.role === "AUDITOR";
+  const section = useDashboardSection();
+  const settingsSelected = isOwner && section === "organization-settings";
+  const workflowsSelected = isOwner && section === "workflows";
   const canViewWorkflows = isOwner || session.role === "PROJECT_MANAGER";
   const canViewAudit = isOwner || session.role === "AUDITOR";
+
+  const { query: analyticsQuery, invalidate: invalidateAnalytics, setSummary } = useAnalyticsSummary(session);
+  const [projectRevision, setProjectRevision] = useState(0);
+  const [taskRevision, setTaskRevision] = useState(0);
+  const unreadCount = notifications.filter((notification) => !notification.readAt).length;
+
+  useEffect(() => {
+    onUnreadChange?.(workspaceAvailable ? unreadCount : undefined);
+  }, [onUnreadChange, unreadCount, workspaceAvailable]);
+
+  useEffect(() => {
+    if (!loading && (section !== "overview" || window.location.hash)) {
+      const frame = window.requestAnimationFrame(() => focusDashboardSection(section));
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, [loading, section]);
+  const receiveWorkspaceChange = useEffectEvent(({ projects, tasks }: WorkspaceChange) => {
+    if (projects) {
+      setProjectRevision((revision) => revision + 1);
+    }
+    if (tasks) {
+      setTaskRevision((revision) => revision + 1);
+    }
+    if (projects || tasks) {
+      void invalidateAnalytics();
+    }
+  });
+
+  useEffect(() => {
+    if (organizationPath && session.role !== "PLATFORM_ADMIN") {
+      return subscribeToWorkspace(organizationPath, receiveWorkspaceChange);
+    }
+  }, [organizationPath, session.role]);
 
   useEffect(() => {
     let active = true;
@@ -634,16 +782,14 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
         const [
           projectResult,
           notificationResult,
-          analyticsResult,
           teamResult,
           memberResult,
           invitationResult
         ] = await Promise.all([
           apiRequest<{ projects: Project[] }>(`${organizationPath}/projects`),
-          apiRequest<{ notifications: Notification[] }>(
+          apiRequest<{ notifications: WorkspaceNotification[] }>(
             `/notifications?organizationId=${encodeURIComponent(organizationId)}&pageSize=50`
           ),
-          apiRequest<{ summary: AnalyticsSummary }>(`${organizationPath}/analytics/summary`),
           apiRequest<{ teams: Team[] }>(`${organizationPath}/teams`),
           isOwner
             ? apiRequest<{ members: OrganizationMember[] }>(`${organizationPath}/members`)
@@ -660,10 +806,10 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
               : projectResult.projects[0]?.id ?? ""
           );
           setNotifications(notificationResult.notifications);
-          setAnalytics(analyticsResult.summary);
           setTeams(teamResult.teams);
           setOrganizationMembers(memberResult.members);
           setInvitations(invitationResult.invitations);
+          setWorkspaceAvailable(true);
         }
       } catch (requestError) {
         if (active) {
@@ -679,14 +825,33 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     return () => {
       active = false;
     };
-  }, [organizationId, organizationPath, session.role, isOwner, canViewAudit, canViewWorkflows]);
+  }, [organizationId, organizationPath, session.role, isOwner, workspaceLoadRevision]);
 
   useEffect(() => {
-    if (!organizationPath || (session.role !== "TEAM_MEMBER" && session.role !== "PROJECT_MANAGER")) {
+    if (!organizationPath || !projectRevision) {
+      return;
+    }
+    const controller = new AbortController();
+    void apiRequest<{ projects: Project[] }>(`${organizationPath}/projects`, {
+      signal: controller.signal, cache: "no-store"
+    }).then(({ projects: refreshed }) => {
+      if (!controller.signal.aborted) {
+        setProjects(refreshed);
+        setSelectedProjectId(current => refreshed.some(project => project.id === current)
+          ? current : refreshed[0]?.id ?? "");
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [organizationPath, projectRevision]);
+
+  useEffect(() => {
+    if (!workspaceAvailable || !organizationPath || (session.role !== "TEAM_MEMBER" && session.role !== "PROJECT_MANAGER")) {
       return;
     }
     let active = true;
+    const controller = new AbortController();
     async function loadOrganizationTasks() {
+      setOrganizationTasksError("");
       if (!projects.length) {
         setOrganizationTasks([]);
         setOrganizationTasksLoaded(true);
@@ -695,29 +860,32 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       }
       setOrganizationTasksLoading(true);
       setOrganizationTasksLoaded(false);
-      setError("");
       try {
-        const tasksByProject = await Promise.all(projects.map(async (project) => {
+        const tasksByProject: OrganizationTask[][] = [];
+        async function loadProjectTasks(project: Project) {
           const projectTasks: OrganizationTask[] = [];
           let page = 1;
           while (true) {
-            const result = await apiRequest<{ tasks: Task[] }>(
-              `${organizationPath}/projects/${encodeURIComponent(project.id)}/tasks?page=${page}&pageSize=100`
+            const result = await apiRequest<{ tasks: Task[]; pagination?: { hasNext?: boolean } }>(
+              `${organizationPath}/projects/${encodeURIComponent(project.id)}/tasks?page=${page}&pageSize=100`, { signal: controller.signal }
             );
             projectTasks.push(...result.tasks.map((task) => ({ ...task, projectId: project.id })));
-            if (result.tasks.length < 100) {
+            if (!(result.pagination?.hasNext ?? result.tasks.length === 100)) {
               return projectTasks;
             }
             page += 1;
           }
-        }));
+        }
+        for (let index = 0; index < projects.length; index += 4) {
+          tasksByProject.push(...await Promise.all(projects.slice(index, index + 4).map(loadProjectTasks)));
+        }
         if (active) {
           setOrganizationTasks(tasksByProject.flat());
           setOrganizationTasksLoaded(true);
         }
       } catch (requestError) {
         if (active) {
-          setError(requestError instanceof Error ? requestError.message : "Unable to load organization task progress.");
+          setOrganizationTasksError(requestError instanceof Error ? requestError.message : "Unable to load organization task progress.");
           setOrganizationTasks([]);
           setOrganizationTasksLoaded(false);
         }
@@ -730,60 +898,78 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     void loadOrganizationTasks();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [organizationPath, projects, session.role]);
+  }, [organizationPath, projects, session.role, taskRevision, workspaceAvailable]);
+
+  const projectTasksPath = `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/tasks`;
+  const taskQuery = taskQueryState?.projectId === selectedProjectId ? taskQueryState.query : { page: 1 };
+  const taskFilterKey = collectionParams(taskQuery);
+  const taskPageRequest = `${projectTasksPath}?${taskFilterKey}`;
+  const tasksLoaded = tasksProjectId === selectedProjectId && taskPageKey === taskPageRequest;
+  const projectPage = useQuery({
+    queryKey: ["project-directory", organizationPath, projectQuery, projectRevision],
+    queryFn: ({ signal }) => apiRequest<{ projects: Project[]; pagination: { hasNext: boolean } }>(
+      `${organizationPath}/projects?${collectionParams(projectQuery)}`, { signal, cache: "no-store" }
+    ),
+    enabled: Boolean(organizationPath) && session.role !== "PLATFORM_ADMIN",
+    retry: false,
+    gcTime: 60_000
+  });
+
+  const ownerTaskPreview = useQuery({
+    queryKey: ["owner-task-preview", projectTasksPath, taskRevision],
+    queryFn: ({ signal }) => apiRequest<{ tasks: Task[] }>(`${projectTasksPath}?pageSize=100`, { signal }),
+    enabled: isOwner && Boolean(organizationPath && selectedProjectId),
+    retry: false,
+    gcTime: 60_000
+  });
 
   useEffect(() => {
-    if (!organizationPath || !selectedProjectId) {
-      return;
-    }
-    let active = true;
-    apiRequest<{ tasks: Task[] }>(
-      `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/tasks?pageSize=100`
-    )
-      .then(({ tasks: projectTasks }) => {
-        if (active) {
-          setTasks(projectTasks);
-          setTasksProjectId(selectedProjectId);
-        }
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setTasks([]);
-          setTasksProjectId(selectedProjectId);
-          setError(requestError instanceof Error ? requestError.message : "Unable to load tasks.");
-        }
+    if (!organizationPath || !selectedProjectId) return;
+    const controller = new AbortController();
+    void apiRequest<{ tasks: Task[]; pagination: { hasNext: boolean } }>(taskPageRequest, { signal: controller.signal })
+      .then(({ tasks: projectTasks, pagination }) => {
+        if (controller.signal.aborted) return;
+        setTasks(projectTasks);
+        setTaskErrorProjectId("");
+        setTasksProjectId(selectedProjectId);
+        setTaskPageKey(taskPageRequest);
+        setHasMoreTasks(pagination.hasNext);
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        setTasks([]);
+        setTaskErrorProjectId(selectedProjectId);
+        setTasksProjectId(selectedProjectId);
+        setTaskPageKey(taskPageRequest);
+        setHasMoreTasks(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [organizationPath, selectedProjectId]);
+    return () => controller.abort();
+  }, [organizationPath, selectedProjectId, taskPageRequest, taskRevision]);
 
-  useEffect(() => {
-    if (!organizationPath || !selectedProjectId || !canManage) {
-      return;
-    }
-    let active = true;
-    apiRequest<{ members: ProjectMember[] }>(
-      `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/members`
-    )
-      .then(({ members }) => {
-        if (active) {
-          setProjectMembers(members);
-          setProjectMembersProjectId(selectedProjectId);
-        }
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setProjectMembers([]);
-          setProjectMembersProjectId(selectedProjectId);
-          setError(requestError instanceof Error ? requestError.message : "Unable to load project members.");
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [organizationPath, selectedProjectId, canManage]);
+  function changeTaskQuery(query: CollectionQuery) {
+    setTaskQuery({ projectId: selectedProjectId, query });
+  }
+
+  const projectMembersPath = `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/members`;
+  const roster = useQuery({
+    queryKey: ["project-members", projectMembersPath],
+    queryFn: ({ signal }) => apiRequest<{ members: ProjectMember[] }>(projectMembersPath, { signal, cache: "no-store" }),
+    enabled: Boolean(organizationPath && selectedProjectId && canManage),
+    retry: false
+  });
+  const projectMembers = roster.data?.members ?? [];
+  const membersLoaded = roster.isSuccess;
+
+  function closeTaskDetails() {
+    setDetailSelection(undefined);
+    window.requestAnimationFrame(() => detailTrigger.current?.focus());
+  }
+
+  function refreshTaskDetails() {
+    setTaskRevision(revision => revision + 1);
+    void invalidateAnalytics();
+  }
 
   function startProjectEdit(project: Project) {
     setProjectEditName(project.name);
@@ -815,6 +1001,8 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       setProjects((current) => current.map((item) => item.id === project.id ? project : item));
       setEditingProject(false);
       setNotice("Project updated.");
+      setProjectRevision(revision => revision + 1);
+      void invalidateAnalytics();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to update project.");
     }
@@ -838,6 +1026,8 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       setTasks([]);
       setTasksProjectId("");
       setNotice("Project deleted.");
+      setProjectRevision(revision => revision + 1);
+      void invalidateAnalytics();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to delete project.");
     }
@@ -858,6 +1048,8 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       setSelectedProjectId(project.id);
       setProjectName("");
       setNotice("Project created.");
+      setProjectRevision(revision => revision + 1);
+      void invalidateAnalytics();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to create project.");
     }
@@ -881,14 +1073,27 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           })
         }
       );
-      setTasks((current) => [task, ...current]);
+      if (taskQuery.page === 1 && !taskQuery.search && !taskQuery.status && !taskQuery.priority && !taskQuery.assigneeId && !taskQuery.unassigned) {
+        setTasks(current => [task, ...current].slice(0, 20));
+      }
+      setTaskRevision(revision => revision + 1);
       setTaskTitle("");
       setTaskAssigneeId("");
       setTaskDueAt("");
       setNotice("Task created.");
+      void invalidateAnalytics();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to create task.");
     }
+  }
+
+  function replaceTask(projectId: string, latest: Task) {
+    setTasks((current) => current.map((item) =>
+      item.id === latest.id && item.version <= latest.version ? latest : item
+    ));
+    setOrganizationTasks((current) => current.map((item) =>
+      item.id === latest.id && item.version <= latest.version ? { ...latest, projectId } : item
+    ));
   }
 
   async function updateTaskStatus(task: Task, status: Task["status"]) {
@@ -896,15 +1101,41 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       return;
     }
     setError("");
+    setStatusActions((current) => ({ ...current, [task.id]: "saving" }));
+    let conflict = false;
     try {
-      await apiRequest(
+      const { task: updated } = await apiRequest<{ task: Task }>(
         `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/tasks/${encodeURIComponent(task.id)}/status`,
-        { method: "PATCH", body: jsonBody({ status }) }
+        { method: "PATCH", body: jsonBody({ status, version: task.version }) }
       );
-      setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status } : item));
+      replaceTask(selectedProjectId, updated);
       setNotice("Task status updated.");
+      setTaskRevision(revision => revision + 1);
+      void invalidateAnalytics();
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Unable to update task.");
+      conflict = requestError instanceof ApiRequestError && requestError.status === 409;
+      if (!conflict) {
+        setError(requestError instanceof Error ? requestError.message : "Unable to update task.");
+      }
+    } finally {
+      setStatusActions((current) => ({ ...current, [task.id]: conflict ? "conflict" : undefined }));
+    }
+  }
+
+  async function reloadTaskStatus(taskId: string) {
+    setStatusActions((current) => ({ ...current, [taskId]: "reloading" }));
+    setError("");
+    try {
+      const { task } = await apiRequest<{ task: Task }>(
+        `${organizationPath}/projects/${encodeURIComponent(selectedProjectId)}/tasks/${encodeURIComponent(taskId)}`,
+        { cache: "no-store" }
+      );
+      replaceTask(selectedProjectId, task);
+      setStatusActions((current) => ({ ...current, [taskId]: undefined }));
+      setNotice("Latest task loaded. Review the current status before changing it.");
+    } catch (requestError) {
+      setStatusActions((current) => ({ ...current, [taskId]: "conflict" }));
+      setError(requestError instanceof Error ? requestError.message : "Unable to reload task.");
     }
   }
 
@@ -947,6 +1178,36 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
       setNotice("Invitation revoked.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to revoke invitation.");
+    }
+  }
+
+  async function resendInvitation(invitationId: string) {
+    if (!organizationPath) {
+      return;
+    }
+    setError("");
+    setResendingInvitationId(invitationId);
+    try {
+      const result = await apiRequest<{
+        invitation: Invitation;
+        invitationToken: string;
+        emailDelivery: string;
+      }>(`${organizationPath}/invitations/${encodeURIComponent(invitationId)}/resend`, {
+        method: "POST"
+      });
+      setInvitations((current) => current.map((item) =>
+        item.id === invitationId ? result.invitation : item
+      ));
+      setInvitationToken(result.invitationToken);
+      setNotice(
+        result.emailDelivery === "sent"
+          ? "Invitation resent and email sent."
+          : `Invitation resent. Email delivery: ${result.emailDelivery}.`
+      );
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to resend invitation.");
+    } finally {
+      setResendingInvitationId("");
     }
   }
 
@@ -1050,7 +1311,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
         { method: "DELETE" }
       );
       setOrganizationMembers((current) => current.filter((item) => item.userId !== member.userId));
-      setProjectMembers((current) => current.filter((item) => item.userId !== member.userId));
+      if (selectedProjectId) void roster.refetch();
       setTeams((current) => current.map((team) => {
         const members = team.members.filter((item) => item.userId !== member.userId);
         return { ...team, members, _count: { ...team._count, members: members.length } };
@@ -1089,19 +1350,14 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
     }
   }
 
-  async function toggleNotification(notification: Notification) {
-    try {
-      await apiRequest(`/notifications/${encodeURIComponent(notification.id)}/${notification.readAt ? "unread" : "read"}`, {
-        method: "PATCH"
-      });
-      setNotifications((current) => current.map((item) =>
-        item.id === notification.id
-          ? { ...item, readAt: item.readAt ? null : new Date().toISOString() }
-          : item
-      ));
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Unable to update notification.");
-    }
+  async function toggleNotification(notification: WorkspaceNotification) {
+    await apiRequest(`/notifications/${encodeURIComponent(notification.id)}/${notification.readAt ? "unread" : "read"}`, {
+      method: "PATCH"
+    });
+    setNotifications(current => current.map(item => item.id === notification.id
+      ? { ...item, readAt: notification.readAt ? null : new Date().toISOString() }
+      : item
+    ));
   }
 
   async function uploadTaskAttachment(task: Task, file: File) {
@@ -1136,14 +1392,37 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
   }
 
   if (loading) {
-    return <main className="mx-auto max-w-7xl px-5 py-10" role="status">Loading workspace…</main>;
+    return (
+      <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-8" aria-busy="true">
+        <p role="status" className="text-sm font-medium text-violet-900">Loading workspace…</p>
+        <div aria-hidden="true" className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[0, 1, 2, 3].map(item => <div key={item} className="owner-card h-32 bg-violet-50 motion-safe:animate-pulse" />)}
+        </div>
+      </main>
+    );
   }
 
   if (session.role === "PLATFORM_ADMIN") {
-    return <PlatformAdminDashboard jobStatus={jobStatus} jobError={error} />;
+    return <PlatformAdminDashboard jobStatus={jobStatus} jobError={error} onRetryJobs={() => setWorkspaceLoadRevision(current => current + 1)} />;
   }
 
-  const unreadCount = notifications.filter((notification) => !notification.readAt).length;
+  let analyticsState: AnalyticsState = { status: "loading" };
+  if (!analyticsQuery.isFetching) {
+    if (analyticsQuery.isError) {
+      analyticsState = { status: "error" };
+    } else if (analyticsQuery.data) {
+      analyticsState = { status: "ready", summary: analyticsQuery.data.summary };
+    }
+  }
+  const assigneeNames = new Map<string, string>([[session.userId, session.name]]);
+  for (const member of [...organizationMembers, ...projectMembers, ...teams.flatMap((team) => team.members)]) {
+    assigneeNames.set(member.userId, member.user.name);
+  }
+  for (const task of [...tasks, ...organizationTasks]) {
+    if (task.assignee) {
+      assigneeNames.set(task.assignee.id, task.assignee.name);
+    }
+  }
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const assignedTasksWithDueDates = getAssignedTasksWithDueDates(
     organizationTasks,
@@ -1152,53 +1431,49 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
 
   return (
     <main id="overview" className="mx-auto max-w-7xl space-y-8 px-5 py-8 sm:px-8">
-      <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div>
-          <p className="text-sm font-medium text-indigo-700">{session.role.replaceAll("_", " ")}</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
-            {session.organizationName ?? "Workspace overview"}
-          </h1>
-          <p className="mt-2 text-sm text-slate-500">Projects, tasks, team, and activity from your organization.</p>
-        </div>
-      </header>
+      <DashboardHeading
+        eyebrow={isOwner ? `Welcome, ${session.name.trim().split(/\s+/)[0] || session.name}` : roleLabels[session.role]}
+        title={session.organizationName ?? "Workspace overview"}
+        description={isAuditor ? "Read-only organization activity and reporting."
+          : session.role === "PROJECT_MANAGER" ? "Project delivery, task progress, and team workload."
+          : session.role === "TEAM_MEMBER" ? "Your assigned work and upcoming deadlines." : undefined}
+      />
 
       <InlineError message={error} />
+      {!workspaceAvailable && <button type="button" className="owner-text-link"
+        onClick={() => setWorkspaceLoadRevision(current => current + 1)}>Retry workspace</button>}
       {notice ? <p className="text-sm text-emerald-700" role="status">{notice}</p> : null}
 
-      <section aria-label="Organization summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          ["Projects", analytics?.project_count ?? projects.length],
-          ["Tasks", analytics?.task_count ?? "—"],
-          ["Completed", analytics?.completed_task_count ?? "—"],
-          ["Unread notifications", unreadCount]
-        ].map(([label, value]) => (
-          <article key={label} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">{label}</p>
-            <p className="mt-3 text-3xl font-bold">{value}</p>
-          </article>
-        ))}
-      </section>
-
-      {analytics ? (
-        <section id="reports" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">Delivery analytics</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            <p className="text-sm text-slate-600">Active projects: <strong>{analytics.active_project_count}</strong></p>
-            <p className="text-sm text-slate-600">Overdue tasks: <strong>{analytics.overdue_task_count}</strong></p>
-            <p className="text-sm text-slate-600">Completion: <strong>{analytics.task_completion_rate}%</strong></p>
-          </div>
-        </section>
+      {settingsSelected && organizationId && (
+        <OrganizationSettings key={organizationId} organizationId={organizationId}
+          organizationName={session.organizationName ?? ""} />
+      )}
+      {workflowsSelected && <WorkflowManagement organizationPath={organizationPath} canManage canViewExecutions />}
+      <div hidden={settingsSelected || workflowsSelected} className="space-y-8">
+      {isOwner ? (
+        <OwnerOverview organizationPath={organizationPath} projects={projects} project={selectedProject}
+          taskPreview={ownerTaskPreview.isPending ? { status: "loading" }
+            : ownerTaskPreview.isError ? { status: "error" }
+            : { status: "ready", tasks: ownerTaskPreview.data?.tasks ?? [] }}
+          analytics={analyticsState} workspaceAvailable={workspaceAvailable} onProjectSelect={setSelectedProjectId}
+          revision={taskRevision + projectRevision} />
+      ) : isAuditor ? (
+        <AuditorOverview organizationPath={organizationPath} analytics={analyticsState}
+          revision={taskRevision + projectRevision} />
+      ) : session.role === "PROJECT_MANAGER" || session.role === "TEAM_MEMBER" ? (
+        <WorkOverview role={session.role} userId={session.userId} projects={projects} tasks={organizationTasks}
+          projectsAvailable={workspaceAvailable} onSelectProject={setSelectedProjectId}
+          onRetry={() => workspaceAvailable ? setTaskRevision(revision => revision + 1) : setWorkspaceLoadRevision(revision => revision + 1)}
+          state={!workspaceAvailable || organizationTasksError ? "error" : organizationTasksLoaded ? "ready" : "loading"} />
       ) : null}
 
-      {isOwner && organizationId ? (
-        <OrganizationSettings
-          key={organizationId}
-          organizationId={organizationId}
-          organizationName={session.organizationName ?? ""}
-        />
+      {organizationPath ? (
+        <DeliveryAnalytics state={analyticsState} assigneeNames={assigneeNames}
+          onRefresh={() => { void analyticsQuery.refetch(); }}
+          backgroundRefresh={!isAuditor && <QueuedAnalyticsRefresh organizationPath={organizationPath} onSummary={setSummary} />} />
       ) : null}
 
-      {canViewWorkflows ? (
+      {canViewWorkflows && !isOwner ? (
         <WorkflowManagement
           organizationPath={organizationPath}
           canManage={isOwner}
@@ -1208,10 +1483,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
 
       <section id="projects" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-semibold">Projects</h2>
-            <p className="mt-1 text-sm text-slate-500">{projects.length} projects available in this organization.</p>
-          </div>
+          <ModuleHeading title="Projects" Icon={FolderKanban} description={`${projects.length} projects available to you in this organization.`} />
           {canManage ? (
             <form onSubmit={createProject} className="flex gap-2">
               <label className="sr-only" htmlFor="project-name">New project name</label>
@@ -1231,9 +1503,14 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
             </form>
           ) : null}
         </div>
-        {projects.length ? (
+        <CollectionFilters name="projects" statuses={projectStatuses}
+          sorts={[["recent", "Newest first"], ["name", "Name"], ["due", "Due date"]]} onApply={setProjectQuery} />
+        {projectPage.isPending ? <p className="owner-empty mt-4" role="status">Loading projects…</p>
+          : projectPage.isError ? <div className="owner-empty mt-4" role="alert">
+            Unable to load projects. <button type="button" className="owner-text-link" onClick={() => void projectPage.refetch()}>Retry projects</button>
+          </div> : projectPage.data?.projects.length ? (
           <div className="mt-4 flex flex-wrap gap-2">
-            {projects.map((project) => (
+            {projectPage.data.projects.map((project) => (
               <button
                 key={project.id}
                 type="button"
@@ -1246,11 +1523,13 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                 }`}
               >
                 <span className="font-medium">{project.name}</span>
-                <span className="ml-2 text-xs text-slate-500">{project.status} · {project._count.tasks} tasks</span>
+                <span className="ml-2 text-xs text-slate-600"><StatusPill status={project.status} /> · {project._count.tasks} tasks</span>
               </button>
             ))}
           </div>
-        ) : <p className="mt-4 text-sm text-slate-500">No projects yet.</p>}
+        ) : <p className="owner-empty mt-4">No projects match these filters.</p>}
+        <CollectionPagination name="Projects" page={projectQuery.page} hasNext={projectPage.data?.pagination?.hasNext ?? false}
+          loading={projectPage.isFetching} onPage={page => setProjectQuery(current => ({ ...current, page }))} />
         {selectedProject && canManage ? (
           <div className="mt-4 border-t border-slate-100 pt-4">
             {!editingProject ? (
@@ -1324,8 +1603,17 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
             )}
           </div>
         ) : null}
+        {canManage && selectedProject && organizationPath && <div className="mt-5">
+          <ProjectMembershipPanel key={projectMembersPath} path={projectMembersPath} members={projectMembers}
+            canEdit={isOwner} candidates={organizationMembers} loading={roster.isPending} failed={roster.isError}
+            onRefresh={async () => {
+              await roster.refetch();
+              setProjectRevision(revision => revision + 1);
+            }} />
+        </div>}
       </section>
 
+      <div id="milestones">
       {selectedProject && organizationPath ? (
         <ProjectMilestones
           key={selectedProject.id}
@@ -1333,15 +1621,14 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
           projectId={selectedProject.id}
           canManage={canManage}
         />
-      ) : null}
+      ) : <p className="owner-empty">Select a project to view its milestones.</p>}
+      </div>
 
       <section id="tasks" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div>
-          <h2 className="font-semibold">Tasks {selectedProject ? `· ${selectedProject.name}` : ""}</h2>
-          <p className="mt-1 text-sm text-slate-500">Status and assignments are enforced by the API.</p>
-        </div>
+        <ModuleHeading title={selectedProject ? `Tasks · ${selectedProject.name}` : "Tasks"} Icon={ClipboardList}
+          description="Browse tasks, assignments, and subtasks in the selected project." />
         {canManage && selectedProject ? (
-          <form onSubmit={createTask} className="mt-4 grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
+          <form onSubmit={createTask} className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
             <label className="sr-only" htmlFor="task-title">New task title</label>
             <input
               id="task-title"
@@ -1358,7 +1645,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
               id="task-assignee"
               value={taskAssigneeId}
               onChange={(event) => setTaskAssigneeId(event.target.value)}
-              disabled={projectMembersProjectId !== selectedProjectId}
+              disabled={!membersLoaded}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-60"
             >
               <option value="">Unassigned</option>
@@ -1375,36 +1662,59 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <button
-              disabled={projectMembersProjectId !== selectedProjectId}
+              disabled={!membersLoaded}
               className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
             >
               Add task
             </button>
           </form>
         ) : null}
+        {selectedProject && <CollectionFilters key={selectedProjectId} name="tasks" statuses={taskStatuses}
+          sorts={[["due", "Due date"], ["recent", "Newest first"], ["title", "Title"], ["priority", "Highest priority"]]}
+          priorities={["LOW", "MEDIUM", "HIGH", "URGENT"]} assignees={projectMembers} onApply={changeTaskQuery} />}
         <ul className="mt-4 divide-y divide-slate-100">
-          {(tasksProjectId === selectedProjectId ? tasks : []).map((task) => (
+          {(tasksLoaded ? tasks : []).map((task) => (
             <li key={task.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:flex-wrap sm:items-center">
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{task.title}</p>
+                <p className="break-words text-sm font-medium">{task.title}</p>
+                {task.parentId && <p className="text-xs font-medium text-violet-800">
+                  {tasks.some(parent => parent.id === task.parentId)
+                    ? `Subtask of ${tasks.find(parent => parent.id === task.parentId)?.title}` : "Subtask"}
+                </p>}
                 <p className="mt-1 text-xs text-slate-500">
                   {task.priority} · {task.assignee?.name ?? "Unassigned"} · {dateLabel(task.dueAt)} · {task._count.attachments} files
                 </p>
               </div>
-              {(session.role !== "TEAM_MEMBER" || task.assigneeId === session.userId) ? (
+              <button type="button" aria-label={`Open details for ${task.title}`} className="owner-text-link"
+                onClick={event => {
+                  detailTrigger.current = event.currentTarget;
+                  setDetailSelection({ projectId: selectedProjectId, taskId: task.id });
+                }}>Task details{task._count.subtasks > 0 && ` · ${task._count.subtasks} subtasks`}</button>
+              {(!isAuditor && (session.role !== "TEAM_MEMBER" || task.assigneeId === session.userId)) ? (
                 <label className="sr-only" htmlFor={`task-status-${task.id}`}>Update status for {task.title}</label>
               ) : null}
-              {(session.role !== "TEAM_MEMBER" || task.assigneeId === session.userId) ? (
+              {(!isAuditor && (session.role !== "TEAM_MEMBER" || task.assigneeId === session.userId)) ? (
                 <select
                   id={`task-status-${task.id}`}
                   value={task.status}
+                  disabled={Boolean(statusActions[task.id])}
                   onChange={(event) => void updateTaskStatus(task, event.target.value as Task["status"])}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
                 >
                   {taskStatuses.map((status) => <option key={status}>{status}</option>)}
                 </select>
-              ) : <span className="text-xs text-slate-500">{task.status}</span>}
-              <label className="cursor-pointer rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              ) : <StatusPill status={task.status} />}
+              {statusActions[task.id] === "conflict" || statusActions[task.id] === "reloading" ? (
+                <div className="text-xs text-red-700" role="alert">
+                  This task changed since you loaded it.{" "}
+                  <button type="button" disabled={statusActions[task.id] === "reloading"}
+                    onClick={() => void reloadTaskStatus(task.id)}
+                    className="font-semibold underline">
+                    Reload current status
+                  </button>
+                </div>
+              ) : null}
+              {!isAuditor && <label className="cursor-pointer rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
                 Upload file
                 <input
                   type="file"
@@ -1418,7 +1728,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                     }
                   }}
                 />
-              </label>
+              </label>}
               {organizationPath ? (
                 <>
                   <TaskAttachments
@@ -1427,6 +1737,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                     taskId={task.id}
                   />
                   <TaskComments
+                    readOnly={isAuditor}
                     organizationPath={organizationPath}
                     projectId={selectedProjectId}
                     taskId={task.id}
@@ -1439,38 +1750,68 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                   projectId={selectedProjectId}
                   task={task}
                   projectMembers={projectMembers}
-                  membersLoaded={projectMembersProjectId === selectedProjectId}
+                  membersLoaded={membersLoaded}
                   onUpdated={(updated) => {
-                    setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+                    replaceTask(selectedProjectId, updated);
                     setNotice("Task updated.");
+                    setTaskRevision(revision => revision + 1);
+                    void invalidateAnalytics();
                   }}
+                  onReloaded={(latest) => replaceTask(selectedProjectId, latest)}
                   onDeleted={(taskId) => {
                     setTasks((current) => current.filter((item) => item.id !== taskId));
                     setNotice("Task deleted.");
+                    setTaskRevision(revision => revision + 1);
+                    void invalidateAnalytics();
                   }}
                 />
               ) : null}
             </li>
           ))}
-          {tasksProjectId !== selectedProjectId || !tasks.length ? (
-            <li className="py-4 text-sm text-slate-500">
-              {!selectedProjectId
-                ? "Select a project to see its tasks."
-                : tasksProjectId !== selectedProjectId
-                  ? "Loading project tasks…"
-                  : "No tasks in this project yet."}
-            </li>
-          ) : null}
+          {!selectedProjectId ? <li className="owner-empty">Select a project to see its tasks.</li>
+            : !tasksLoaded ? <li role="status" className="owner-empty">Loading project tasks…</li>
+            : taskErrorProjectId === selectedProjectId ? <li role="alert" className="owner-empty">
+              Unable to load tasks. <button type="button" className="owner-text-link" onClick={() => setTaskRevision(revision => revision + 1)}>Retry tasks</button>
+            </li> : !tasks.length ? <li className="owner-empty">No tasks match these filters.</li> : null}
         </ul>
+        {selectedProject && <CollectionPagination name="Tasks" page={taskQuery.page} hasNext={tasksLoaded && hasMoreTasks}
+          loading={!tasksLoaded} onPage={page => changeTaskQuery({ ...taskQuery, page })} />}
       </section>
+
+      {detailSelection && detailSelection.projectId === selectedProjectId && organizationPath &&
+        <TaskDetails key={`${selectedProjectId}:${detailSelection.taskId}`} collectionPath={projectTasksPath}
+          initialId={detailSelection.taskId} canManage={canManage}
+          memberId={session.role === "TEAM_MEMBER" ? session.userId : undefined}
+          projectMembers={projectMembers} membersLoaded={membersLoaded} revision={taskRevision}
+          onClose={closeTaskDetails} onChanged={refreshTaskDetails}
+          renderEditor={task => <TaskEditor organizationPath={organizationPath} projectId={selectedProjectId}
+            task={task} projectMembers={projectMembers} membersLoaded={membersLoaded}
+            possibleParents={tasksProjectId === selectedProjectId ? tasks : []}
+            onUpdated={updated => { replaceTask(selectedProjectId, updated); refreshTaskDetails(); }}
+            onReloaded={latest => replaceTask(selectedProjectId, latest)}
+            onDeleted={() => { closeTaskDetails(); refreshTaskDetails(); }} />} />}
 
       {session.role === "TEAM_MEMBER" ? (
         <section id="calendar" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">My task due dates</h2>
+          <ModuleHeading title="My task due dates" Icon={CalendarDays} description="Review your assigned deadlines or export them to your calendar." />
           <p className="mt-1 text-sm text-slate-500">Assigned tasks across your projects, ordered by due date.</p>
+          {organizationTasksLoaded && !organizationTasksLoading && assignedTasksWithDueDates.length > 0 ? (
+            <button type="button" className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium"
+              onClick={() => {
+                const calendar = buildTaskCalendar(assignedTasksWithDueDates, session.userId);
+                const url = URL.createObjectURL(new Blob([calendar], { type: "text/calendar;charset=utf-8" }));
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "worksphere-task-deadlines.ics";
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}>
+              Download calendar (.ics)
+            </button>
+          ) : null}
           {organizationTasksLoading ? (
             <p className="mt-3 text-sm text-slate-500" role="status">Loading due dates…</p>
-          ) : error && !organizationTasksLoaded ? (
+          ) : organizationTasksError || !workspaceAvailable ? (
             <p className="mt-3 text-sm text-red-700" role="alert">Unable to load due dates. See the dashboard error above.</p>
           ) : assignedTasksWithDueDates.length ? (
             <ul className="mt-3 divide-y divide-slate-100">
@@ -1498,12 +1839,12 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
 
       {session.role === "PROJECT_MANAGER" ? (
         <section id="team" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">Team progress</h2>
-          <p className="mt-1 text-sm text-slate-500">Assigned task completion by team member across this organization.</p>
+          <ModuleHeading title="Team progress" Icon={Users} description="Review the teams and assignments in this workspace." />
+          <p className="mt-1 text-sm text-slate-500">Assigned task completion by team member across visible projects.</p>
           {organizationTasksLoading ? (
             <p className="mt-3 text-sm text-slate-500" role="status">Loading team progress…</p>
           ) : !organizationTasksLoaded ? (
-            <p className="mt-3 text-sm text-red-700" role="alert">Team progress could not be loaded. See the dashboard error above.</p>
+            <p className="mt-3 text-sm text-red-700" role="alert">Team progress could not be loaded.</p>
           ) : teams.length ? (
             <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {teams.map((team) => (
@@ -1524,7 +1865,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
                               <span className="text-slate-500">{completedTasks}/{memberTasks.length} done</span>
                             </div>
                             <progress
-                              className="mt-1 h-2 w-full accent-indigo-600"
+                              className="mt-1 h-2 w-full accent-violet-600"
                               value={completion}
                               max={100}
                               aria-label={`${member.user.name}: ${completion}% of assigned tasks complete`}
@@ -1545,7 +1886,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
 
       {isOwner ? (
         <section id="invitations" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">Invitations</h2>
+          <ModuleHeading title="Invitations" Icon={Mail} description="Invite people and manage pending invitations." />
           <form onSubmit={createInvitation} className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto_auto]">
             <label className="sr-only" htmlFor="invite-email">Invite email address</label>
             <input
@@ -1582,13 +1923,24 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
               <li key={invitation.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <span>{invitation.email} · {invitation.role} · {invitation.status}</span>
                 {invitation.status === "PENDING" ? (
-                  <button
-                    type="button"
-                    onClick={() => void revokeInvitation(invitation.id)}
-                    className="text-xs font-semibold text-red-700 hover:underline"
-                  >
-                    Revoke
-                  </button>
+                  <span className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void resendInvitation(invitation.id)}
+                      disabled={Boolean(resendingInvitationId)}
+                      className="text-xs font-semibold text-indigo-700 hover:underline disabled:opacity-50"
+                    >
+                      {resendingInvitationId === invitation.id ? "Resending…" : "Resend"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void revokeInvitation(invitation.id)}
+                      disabled={resendingInvitationId === invitation.id}
+                      className="text-xs font-semibold text-red-700 hover:underline disabled:opacity-50"
+                    >
+                      Revoke
+                    </button>
+                  </span>
                 ) : null}
               </li>
             ))}
@@ -1598,7 +1950,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
 
       {isOwner ? (
         <section id="members" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">Organization members</h2>
+          <ModuleHeading title="Organization members" Icon={Users} description="Review access to this organization." />
           <p className="mt-1 text-sm text-slate-500">
             Removing a member revokes their organization, project, and team access and unassigns their tasks. Organization owners are protected.
           </p>
@@ -1637,7 +1989,7 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
         <section id="team" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-semibold">Teams</h2>
+              <ModuleHeading title="Teams" Icon={Users} description="Group organization members into project teams." />
               <p className="mt-1 text-sm text-slate-500">Organization teams and member counts.</p>
             </div>
             <form onSubmit={createTeam} className="flex gap-2">
@@ -1734,32 +2086,13 @@ export function WorkspaceDashboard({ session }: { session: DashboardSession }) {
         </section>
       ) : null}
 
-      <section id="notifications" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="font-semibold">Notifications</h2>
-        <ul className="mt-3 divide-y divide-slate-100">
-          {notifications.map((notification) => (
-            <li key={notification.id} className="flex items-start justify-between gap-3 py-3">
-              <div>
-                <p className="text-sm font-medium">{notification.title}</p>
-                <p className="mt-1 text-sm text-slate-600">{notification.body}</p>
-                <p className="mt-1 text-xs text-slate-400">{dateLabel(notification.createdAt)}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void toggleNotification(notification)}
-                className="shrink-0 text-xs font-semibold text-indigo-700 hover:underline"
-              >
-                Mark {notification.readAt ? "unread" : "read"}
-              </button>
-            </li>
-          ))}
-          {!notifications.length ? <li className="py-3 text-sm text-slate-500">No notifications.</li> : null}
-        </ul>
-      </section>
+      <WorkspaceNotifications notifications={notifications} available={workspaceAvailable} readOnly={isAuditor}
+        onRetry={() => setWorkspaceLoadRevision(revision => revision + 1)} onToggle={toggleNotification} />
 
       {canViewAudit ? (
         <AuditActivityPanel organizationPath={organizationPath} />
       ) : null}
+      </div>
     </main>
   );
 }

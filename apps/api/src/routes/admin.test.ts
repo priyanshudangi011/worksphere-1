@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../test/auth-fixtures.js";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../app.js";
@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     user: {
       findUnique: mocks.userFindUnique,
       findMany: mocks.userFindMany,
@@ -47,7 +48,7 @@ const secret = "worksphere-admin-test-secret-at-least-32-characters";
 const userId = "platform-admin";
 
 function adminRequest(path: string) {
-  const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  const token = testAccessToken(secret, userId);
   return request(app).get(`/api/v1/admin${path}`).set("Authorization", `Bearer ${token}`);
 }
 

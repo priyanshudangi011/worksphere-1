@@ -7,6 +7,7 @@ import type {
   AddProjectMemberInput,
   CreateMilestoneInput,
   CreateProjectInput,
+  ProjectQuery,
   UpdateMilestoneInput,
   UpdateProjectInput
 } from "./project.schemas.js";
@@ -35,6 +36,10 @@ const milestoneSelect = {
   updatedAt: true
 } as const;
 
+const projectOrders = {
+  recent: { createdAt: "desc" }, name: { name: "asc" }, due: { dueAt: "asc" }
+} satisfies Record<ProjectQuery["sort"], Prisma.ProjectOrderByWithRelationInput>;
+
 export const projectRepository = {
   create(
     organizationId: string,
@@ -61,14 +66,20 @@ export const projectRepository = {
     });
   },
 
-  list(organizationId: string, userId: string, isTeamMember: boolean) {
+  list(organizationId: string, userId: string, isTeamMember: boolean, query?: ProjectQuery) {
     return prisma.project.findMany({
       where: {
         organizationId,
-        ...(isTeamMember ? { members: { some: { userId } } } : {})
+        ...(isTeamMember ? { members: { some: { userId } } } : {}),
+        ...(query?.status ? { status: query.status } : {}),
+        ...(query?.search ? { OR: [
+          { name: { contains: query.search, mode: "insensitive" } },
+          { description: { contains: query.search, mode: "insensitive" } }
+        ] } : {})
       },
       select: projectSelect,
-      orderBy: { createdAt: "desc" }
+      orderBy: [projectOrders[query?.sort ?? "recent"], { id: "asc" }],
+      ...(query ? { skip: (query.page - 1) * query.pageSize, take: query.pageSize + 1 } : {})
     });
   },
 

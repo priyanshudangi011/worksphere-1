@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../../test/auth-fixtures.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     organizationMembership: { findUnique: mocks.membershipFindUnique },
     workflowRule: {
       create: mocks.workflowCreate,
@@ -37,7 +38,7 @@ beforeEach(() => {
 
 function postWorkflow(body: object, role = OrganizationRole.ORGANIZATION_OWNER) {
   mocks.membershipFindUnique.mockResolvedValue({ role });
-  const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  const token = testAccessToken(secret, userId);
   return request(app).post(workflowPath).set("Authorization", `Bearer ${token}`).send(body);
 }
 
@@ -47,7 +48,7 @@ describe("workflow rule API", () => {
       role: OrganizationRole.PROJECT_MANAGER
     });
     mocks.workflowFindMany.mockResolvedValue([]);
-    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+    const token = testAccessToken(secret, userId);
 
     const response = await request(app)
       .get(workflowPath)
@@ -64,7 +65,7 @@ describe("workflow rule API", () => {
     mocks.membershipFindUnique.mockResolvedValue({
       role: OrganizationRole.PROJECT_MANAGER
     });
-    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+    const token = testAccessToken(secret, userId);
 
     const response = await request(app)
       .get(`${workflowPath}/workflow-1/executions`)

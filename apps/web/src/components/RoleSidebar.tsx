@@ -1,15 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Activity, Bell, Building2, CalendarDays, ListChecks, ServerCog, ShieldCheck, ChartNoAxesCombined, ClipboardList, FolderKanban, LayoutDashboard, Mail, Settings2, Users, Workflow } from "lucide-react";
+import { useEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { roleLabels, type UserRole } from "@/lib/auth";
+import { useDashboardSection } from "@/lib/dashboard-section";
+
+const sectionIcons = {
+  overview: LayoutDashboard, projects: FolderKanban, tasks: ClipboardList, reports: ChartNoAxesCombined,
+  activity: Activity, members: Users, team: Users, invitations: Mail, notifications: Bell,
+  organizations: Building2, calendar: CalendarDays, milestones: ListChecks, jobs: ServerCog, "audit-logs": ShieldCheck,
+  workflows: Workflow, "organization-settings": Settings2
+};
 
 type SidebarLink = {
   label: string;
   target: string;
 };
 
-const linksByRole: Record<UserRole, SidebarLink[]> = {
+export const linksByRole: Record<UserRole, SidebarLink[]> = {
   PLATFORM_ADMIN: [
     { label: "Overview", target: "overview" },
     { label: "Organizations", target: "organizations" },
@@ -19,13 +28,17 @@ const linksByRole: Record<UserRole, SidebarLink[]> = {
   ],
   ORGANIZATION_OWNER: [
     { label: "Overview", target: "overview" },
-    { label: "Organization settings", target: "organization-settings" },
     { label: "Projects", target: "projects" },
+    { label: "Tasks", target: "tasks" },
+    { label: "Milestones", target: "milestones" },
+    { label: "Analytics", target: "reports" },
+    { label: "Activity", target: "activity" },
     { label: "Organization members", target: "members" },
     { label: "Teams", target: "team" },
     { label: "Invitations", target: "invitations" },
-    { label: "Analytics", target: "reports" },
-    { label: "Workflows", target: "workflows" }
+    { label: "Notifications", target: "notifications" },
+    { label: "Workflows", target: "workflows" },
+    { label: "Organization settings", target: "organization-settings" }
   ],
   PROJECT_MANAGER: [
     { label: "Overview", target: "overview" },
@@ -33,10 +46,13 @@ const linksByRole: Record<UserRole, SidebarLink[]> = {
     { label: "Milestones", target: "milestones" },
     { label: "Tasks", target: "tasks" },
     { label: "Team progress", target: "team" },
+    { label: "Analytics", target: "reports" },
+    { label: "Notifications", target: "notifications" },
     { label: "Workflows", target: "workflows" }
   ],
   TEAM_MEMBER: [
     { label: "Overview", target: "overview" },
+    { label: "Projects", target: "projects" },
     { label: "My tasks", target: "tasks" },
     { label: "Calendar", target: "calendar" },
     { label: "Notifications", target: "notifications" }
@@ -53,14 +69,79 @@ type RoleSidebarProps = {
   role: UserRole;
   organizationId?: string;
   open: boolean;
-  onClose: () => void;
+  onClose: (target?: HTMLElement) => void;
+  workspacePicker?: React.ReactNode;
 };
 
-export function RoleSidebar({ role, organizationId, open, onClose }: RoleSidebarProps) {
-  const pathname = usePathname();
+export function RoleSidebar({ role, organizationId, open, onClose, workspacePicker }: RoleSidebarProps) {
+  const section = useDashboardSection();
+  const owner = role === "ORGANIZATION_OWNER";
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) {
+      closeButton.current?.focus();
+    }
+  }, [open]);
   const dashboardPath = `/dashboard/${role}${
     organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : ""
   }`;
+
+  function handleNavigationKey(event: KeyboardEvent<HTMLElement>) {
+    if (!open) {
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key !== "Tab") {
+      return;
+    }
+    const links = event.currentTarget.querySelectorAll<HTMLAnchorElement>("a[href]");
+    const first = closeButton.current;
+    const last = links[links.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+
+  function followSection(event: MouseEvent<HTMLAnchorElement>, sectionId: string) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const target = document.getElementById(sectionId);
+    if (owner && section !== sectionId) {
+      event.preventDefault();
+      window.location.hash = sectionId;
+      if (open) {
+        onClose();
+      }
+      return;
+    }
+    if (!target) {
+      if (open) {
+        onClose();
+      }
+      return;
+    }
+    event.preventDefault();
+    target.tabIndex = -1;
+    if (section !== sectionId) {
+      window.history.pushState(null, "", `#${sectionId}`);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+    if (open) {
+      onClose(target);
+    } else {
+      target.focus();
+    }
+    target.scrollIntoView();
+  }
 
   return (
     <>
@@ -68,50 +149,58 @@ export function RoleSidebar({ role, organizationId, open, onClose }: RoleSidebar
         <button
           type="button"
           className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden"
-          aria-label="Dismiss navigation backdrop"
-          onClick={onClose}
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => onClose()}
         />
       ) : null}
       <aside
         id="role-navigation"
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white px-5 py-6 transition-transform lg:translate-x-0 ${
-          open ? "translate-x-0" : "-translate-x-full"
+        role={open ? "dialog" : undefined}
+        aria-modal={open || undefined}
+        aria-label={open ? "Workspace navigation menu" : undefined}
+        onKeyDown={handleNavigationKey}
+        className={`workspace-rail fixed inset-y-0 left-0 z-40 flex w-64 flex-col overflow-y-auto border-r border-indigo-950 px-5 py-6 text-white transition-transform lg:visible lg:translate-x-0 ${
+          open ? "visible translate-x-0" : "invisible -translate-x-full"
         }`}
       >
-        <Link href={dashboardPath} className="flex items-center gap-3 text-lg font-bold tracking-tight" onClick={onClose}>
-          <span className="grid size-9 place-items-center rounded-xl bg-indigo-600 text-sm text-white">W</span>
+        {open && (
+          <button ref={closeButton} type="button" className="mb-4 self-start rounded-md border border-white/30 px-2 py-1 text-sm lg:hidden"
+            onClick={() => onClose()}>
+            Close navigation menu
+          </button>
+        )}
+        <Link href={dashboardPath} className="flex items-center gap-3 text-lg font-bold tracking-tight"
+          onClick={event => followSection(event, "overview")}>
+          <span className={`grid size-9 place-items-center rounded-xl text-sm text-white bg-violet-700 shadow-sm`}>W</span>
           WorkSphere
         </Link>
-        <div className="mt-9 rounded-xl bg-slate-50 px-3 py-3">
-          <p className="text-xs font-medium text-slate-500">Current role</p>
-          <p className="mt-1 text-sm font-semibold text-slate-800">{roleLabels[role]}</p>
+        <div className="mt-7 rounded-xl border border-white/10 bg-white/5 px-3 py-3">
+          <p className="text-xs font-medium text-indigo-200">Current role</p>
+          <p className="mt-1 text-sm font-semibold text-white">{roleLabels[role]}</p>
+          {workspacePicker}
         </div>
-        <nav aria-label={`${roleLabels[role]} navigation`} className="mt-8 space-y-1">
-          <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">Workspace</p>
-          {linksByRole[role].map((link, index) => {
+        <nav aria-label={`${roleLabels[role]} navigation`} className="mt-7 space-y-1">
+          {linksByRole[role].map((link) => {
             const href = `${dashboardPath}#${link.target}`;
-            const active = pathname === dashboardPath && index === 0;
+            const active = section === link.target;
+            const Icon = sectionIcons[link.target as keyof typeof sectionIcons];
             return (
               <a
                 key={link.target}
                 href={href}
-                aria-current={active ? "page" : undefined}
-                onClick={onClose}
-                className={`block rounded-lg px-3 py-2.5 text-sm font-medium ${
-                  active ? "bg-indigo-50 text-indigo-700" : "text-slate-600 hover:bg-slate-50"
+                aria-current={active ? "location" : undefined}
+                onClick={event => followSection(event, link.target)}
+                className={`rounded-lg px-3 py-2.5 text-sm font-medium flex items-center gap-3 ${
+                  active ? "bg-violet-600 text-white" : "text-indigo-100 hover:bg-white/10 hover:text-white"
                 }`}
               >
+                {Icon && <Icon size={17} className={active ? "text-white" : "text-indigo-200"} aria-hidden="true" />}
                 {link.label}
               </a>
             );
           })}
         </nav>
-        <div className="mt-auto rounded-xl border border-slate-200 p-4">
-          <p className="text-sm font-semibold">Live workspace</p>
-          <p className="mt-1 text-xs leading-5 text-slate-500">
-            Dashboard data is loaded from WorkSphere services, and changes are saved through the API.
-          </p>
-        </div>
       </aside>
     </>
   );

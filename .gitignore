@@ -14,3 +14,5 @@ services/analytics/.venv/
 apps/api/src/generated/
 apps/api/uploads/
 apps/api/.attachment-test-*/
+apps/web/test-results/
+apps/web/playwright-report/

@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../../test/auth-fixtures.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     notification: {
       findMany: mocks.findMany,
       count: mocks.count,
@@ -33,7 +34,7 @@ beforeEach(() => {
 });
 
 function authenticatedRequest(path: string) {
-  const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  const token = testAccessToken(secret, userId);
   return request(app).get(path).set("Authorization", `Bearer ${token}`);
 }
 
@@ -57,7 +58,7 @@ describe("tenant-scoped notification API", () => {
   });
 
   it("does not allow a user to mark another user's notification as read", async () => {
-    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+    const token = testAccessToken(secret, userId);
     const response = await request(app)
       .patch(`/api/v1/notifications/${notificationId}/read`)
       .set("Authorization", `Bearer ${token}`);

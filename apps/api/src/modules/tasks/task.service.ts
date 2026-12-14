@@ -5,6 +5,7 @@ import type {
   CreateAttachmentMetadataInput,
   CreateCommentInput,
   CreateTaskInput,
+  ParentCandidatesQuery,
   TaskQuery,
   UpdateTaskInput,
   UpdateTaskStatusInput
@@ -28,12 +29,18 @@ export const taskService = {
     );
   },
 
-  async get(organizationId: string, projectId: string, taskId: string) {
-    const task = await taskRepository.findById(organizationId, projectId, taskId);
+  async get(organizationId: string, projectId: string, taskId: string, userId: string, role: OrganizationRole) {
+    const task = await taskRepository.findById(
+      organizationId, projectId, taskId, role === OrganizationRole.TEAM_MEMBER ? userId : undefined
+    );
     if (!task) {
       throw new AppError("Task not found.", 404);
     }
     return task;
+  },
+
+  parentCandidates(organizationId: string, projectId: string, taskId: string, query: ParentCandidatesQuery) {
+    return taskRepository.parentCandidates(organizationId, projectId, taskId, query);
   },
 
   create(

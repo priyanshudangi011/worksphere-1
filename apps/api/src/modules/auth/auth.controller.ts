@@ -1,41 +1,36 @@
 import type { Request, Response } from "express";
 import { AppError } from "../../errors/app-error.js";
 import { authService } from "./auth.service.js";
-
-const secureCookies = process.env.WEB_ORIGIN?.startsWith("https://") === true;
+import { readAccessToken } from "./access-token.js";
+import { sessionRepository } from "./session.repository.js";
+import { accessCredential, clearSessionCookies, refreshCredential, setSessionCookies } from "./session-cookies.js";
 
 export const authController = {
   async register(request: Request, response: Response) {
     const result = await authService.register(request.body);
-    response.cookie("worksphere_access", result.accessToken, {
-      httpOnly: true,
-      secure: secureCookies,
-      sameSite: "lax",
-      path: "/api/v1",
-      maxAge: 15 * 60 * 1000
-    });
+    setSessionCookies(response, result);
     response.status(201).json({ user: result.user });
   },
 
   async login(request: Request, response: Response) {
     const result = await authService.login(request.body);
-    response.cookie("worksphere_access", result.accessToken, {
-      httpOnly: true,
-      secure: secureCookies,
-      sameSite: "lax",
-      path: "/api/v1",
-      maxAge: 15 * 60 * 1000
-    });
+    setSessionCookies(response, result);
     response.status(200).json({ user: result.user });
   },
 
-  logout(_request: Request, response: Response) {
-    response.clearCookie("worksphere_access", {
-      httpOnly: true,
-      secure: secureCookies,
-      sameSite: "lax",
-      path: "/api/v1"
-    });
+  async refresh(request: Request, response: Response) {
+    const credentials = await sessionRepository.rotate(refreshCredential(request));
+    if (!credentials) {
+      clearSessionCookies(response);
+      throw new AppError("Session expired or unavailable. Please sign in again.", 401);
+    }
+    setSessionCookies(response, credentials);
+    response.status(204).end();
+  },
+
+  async logout(request: Request, response: Response) {
+    await sessionRepository.revoke(readAccessToken(accessCredential(request)), refreshCredential(request));
+    clearSessionCookies(response);
     response.status(204).end();
   },
 

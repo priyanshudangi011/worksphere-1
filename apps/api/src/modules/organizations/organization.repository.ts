@@ -104,7 +104,7 @@ export const organizationRepository = {
       });
       await transaction.task.updateMany({
         where: { assigneeId: userId, project: { organizationId } },
-        data: { assigneeId: null }
+        data: { assigneeId: null, version: { increment: 1 } }
       });
 
       return { status: "removed" as const };

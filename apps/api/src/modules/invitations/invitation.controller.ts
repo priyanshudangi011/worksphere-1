@@ -22,6 +22,30 @@ function getUserId(request: Request) {
   return request.auth.userId;
 }
 
+async function sendInvitationEmail(input: {
+  email: string;
+  organizationName: string;
+  role: string;
+  token: string;
+}) {
+  try {
+    return await invitationEmailService.send(input);
+  } catch (error) {
+    if (error instanceof ResendApiResponseError) {
+      console.error("Invitation email delivery failed.", {
+        errorName: error.resendErrorName,
+        errorMessage: error.resendErrorMessage,
+        ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {})
+      });
+    } else {
+      console.error("Invitation email delivery failed.", {
+        errorName: error instanceof Error ? error.name : "UnknownError"
+      });
+    }
+    return "failed" as const;
+  }
+}
+
 export const invitationController = {
   async create(request: Request, response: Response) {
     const organizationId = getParam(request, "organizationId");
@@ -46,28 +70,12 @@ export const invitationController = {
         role: value.invitation.role
       })
     );
-    let emailDelivery: "sent" | "not_configured" | "failed";
-    try {
-      emailDelivery = await invitationEmailService.send({
-        email: result.invitation.email,
-        organizationName: result.organizationName,
-        role: result.invitation.role,
-        token: result.token
-      });
-    } catch (error) {
-      emailDelivery = "failed";
-      if (error instanceof ResendApiResponseError) {
-        console.error("Invitation email delivery failed.", {
-          errorName: error.resendErrorName,
-          errorMessage: error.resendErrorMessage,
-          ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {})
-        });
-      } else {
-        console.error("Invitation email delivery failed.", {
-          errorName: error instanceof Error ? error.name : "UnknownError"
-        });
-      }
-    }
+    const emailDelivery = await sendInvitationEmail({
+      email: result.invitation.email,
+      organizationName: result.organizationName,
+      role: result.invitation.role,
+      token: result.token
+    });
     response.status(201).json({
       invitation: result.invitation,
       invitationToken: result.token,
@@ -102,19 +110,60 @@ export const invitationController = {
     response.status(204).end();
   },
 
+  async resend(request: Request, response: Response) {
+    const organizationId = getParam(request, "organizationId");
+    const invitationId = getParam(request, "invitationId");
+    const userId = getUserId(request);
+    const result = await auditedMutation(
+      (transaction) => invitationService.resend(
+        organizationId,
+        invitationId,
+        userId,
+        transaction
+      ),
+      (value) => ({
+        organizationId,
+        actorId: userId,
+        action: value.kind === "expired" ? "invitation.expired" : "invitation.resent",
+        resourceType: "invitation",
+        resourceId: invitationId
+      })
+    );
+    if (result.kind === "expired") {
+      throw new AppError("Invitation has expired.", 410);
+    }
+
+    const emailDelivery = await sendInvitationEmail({
+      email: result.invitation.email,
+      organizationName: result.organizationName,
+      role: result.invitation.role,
+      token: result.token
+    });
+    response.status(200).json({
+      invitation: result.invitation,
+      invitationToken: result.token,
+      emailDelivery
+    });
+  },
+
   async accept(request: Request, response: Response) {
     const userId = getUserId(request);
     const result = await auditedMutation(
       (transaction) => invitationService.accept(request.body, userId, transaction),
       (value) => ({
-        organizationId: value.organization.id,
+        organizationId: value.kind === "expired" ? value.organizationId : value.organization.id,
         actorId: userId,
-        action: "invitation.accepted",
-        resourceType: "organization_membership",
-        resourceId: `${value.organization.id}:${userId}`,
-        metadata: { role: value.role }
+        action: value.kind === "expired" ? "invitation.expired" : "invitation.accepted",
+        resourceType: value.kind === "expired" ? "invitation" : "organization_membership",
+        resourceId: value.kind === "expired"
+          ? value.invitationId
+          : `${value.organization.id}:${userId}`,
+        ...(value.kind === "accepted" ? { metadata: { role: value.role } } : {})
       })
     );
-    response.status(200).json(result);
+    if (result.kind === "expired") {
+      throw new AppError("Invitation has expired.", 410);
+    }
+    response.status(200).json({ organization: result.organization, role: result.role });
   }
 };

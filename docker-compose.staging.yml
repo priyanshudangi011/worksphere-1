@@ -1,0 +1,22 @@
+# Isolated production-like rehearsal on a local Docker host.
+# Use a distinct Compose project so its volumes cannot resolve to development volumes.
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  api:
+    ports: !reset []
+    environment:
+      WEB_ORIGIN: http://localhost:53100
+      RESEND_API_KEY: ""
+      STORAGE_DRIVER: local
+  web:
+    ports: !override
+      - "127.0.0.1:53100:3000"
+  analytics:
+    ports: !override
+      - "127.0.0.1:58100:8000"
+  worker:
+    environment:
+      STORAGE_DRIVER: local

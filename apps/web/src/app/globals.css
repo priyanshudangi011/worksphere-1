@@ -24,3 +24,74 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+.owner-dashboard {
+  --owner-canvas: #f7f6fc;
+  --owner-border: #e9e4f4;
+  --owner-ink: #231833;
+  --owner-accent: #6d28d9;
+  background: var(--owner-canvas);
+  color: var(--owner-ink);
+  font-family: var(--font-geist-sans), Arial, sans-serif;
+}
+
+.owner-dashboard :focus-visible {
+  outline: 2px solid var(--owner-accent);
+  outline-offset: 3px;
+}
+
+.workspace-rail {
+  background: #181630;
+}
+
+.workspace-rail :focus-visible {
+  outline-color: #ddd6fe;
+}
+
+@layer components {
+  .owner-quick-action {
+    @apply inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-violet-300 hover:text-violet-800;
+  }
+}
+
+.owner-dashboard [id] {
+  scroll-margin-top: 5.5rem;
+}
+
+.owner-card,
+.owner-dashboard main section.rounded-xl {
+  background: #fff;
+  border: 1px solid var(--owner-border);
+  border-radius: 1.1rem;
+  box-shadow: 0 2px 9px rgb(60 34 100 / 0.04);
+}
+
+.owner-empty {
+  border: 1px dashed var(--owner-border);
+  border-radius: 0.75rem;
+  background: #faf8ff;
+  padding: 1rem;
+  color: #555064;
+  font-size: 0.875rem;
+}
+
+.owner-text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: #5b21b6;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.owner-text-link:hover {
+  text-decoration: underline;
+}
+
+.owner-dashboard main button.bg-indigo-600 {
+  background-color: var(--owner-accent);
+}
+
+.owner-dashboard main button.bg-indigo-600:hover {
+  background-color: #5b21b6;
+}

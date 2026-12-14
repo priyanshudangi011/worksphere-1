@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "worksphere-task-activity"
+version = "0.1.0"
+description = "Stream WorkSphere task-activity CSV exports into productivity reports"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[project.scripts]
+worksphere-task-activity = "task_activity.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["task_activity*"]

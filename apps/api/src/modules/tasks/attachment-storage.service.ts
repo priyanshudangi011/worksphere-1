@@ -5,12 +5,14 @@ import {
   PutObjectCommand,
   S3Client
 } from "@aws-sdk/client-s3";
-import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { AppError } from "../../errors/app-error.js";
 
 let s3Client: S3Client | undefined;
 let configuredRegion: string | undefined;
+const uploadPrefix = ".upload-";
 
 function getStoragePath(storageKey: string) {
   const root = path.resolve(
@@ -147,6 +149,18 @@ export const attachmentStorageService = {
         if (entry.isDirectory()) {
           await visit(entryPath);
         } else if (entry.isFile()) {
+          if (entry.name.startsWith(uploadPrefix)) {
+            try {
+              if (Date.now() - (await stat(entryPath)).mtimeMs < 60 * 60 * 1000) {
+                continue;
+              }
+            } catch (error) {
+              if (isFileSystemError(error) && error.code === "ENOENT") {
+                continue;
+              }
+              throw error;
+            }
+          }
           files.push(path.relative(root, entryPath).split(path.sep).join("/"));
         }
       }
@@ -188,9 +202,13 @@ export const attachmentStorageService = {
     }
 
     const filePath = getStoragePath(storageKey);
-    await mkdir(path.dirname(filePath), { recursive: true });
+    const directory = path.dirname(filePath);
+    await mkdir(directory, { recursive: true });
+    const stagingPath = path.join(directory, `${uploadPrefix}${randomUUID()}`);
     try {
-      await writeFile(filePath, data, { flag: "wx" });
+      await writeFile(stagingPath, data, { flag: "wx", mode: 0o600 });
+      // Publish a complete file atomically without replacing a concurrent upload.
+      await link(stagingPath, filePath);
     } catch (error) {
       if (isFileSystemError(error) && error.code === "EEXIST") {
         const existing = await readFile(filePath);
@@ -200,6 +218,14 @@ export const attachmentStorageService = {
         throw new AppError("Attachment content already exists.", 409);
       }
       throw error;
+    } finally {
+      try {
+        await unlink(stagingPath);
+      } catch (error) {
+        if (!isFileSystemError(error) || error.code !== "ENOENT") {
+          throw error;
+        }
+      }
     }
   },
 

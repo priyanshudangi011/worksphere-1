@@ -1,34 +1,21 @@
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
+import { prisma } from "../../db/prisma.js";
 import { AppError } from "../../errors/app-error.js";
 import { userRepository } from "./user.repository.js";
+import { sessionRepository } from "./session.repository.js";
 import type { LoginInput, RegisterInput } from "./auth.schemas.js";
-
-function getJwtSecret() {
-  const secret = process.env.JWT_SECRET;
-  if (!secret || secret.length < 32) {
-    throw new Error("JWT_SECRET must be configured with at least 32 characters.");
-  }
-  return secret;
-}
-
-function createAccessToken(user: { id: string; platformRole: string }) {
-  return jwt.sign({ platformRole: user.platformRole }, getJwtSecret(), {
-    subject: user.id,
-    expiresIn: "15m"
-  });
-}
 
 export const authService = {
   async register(input: RegisterInput) {
     const passwordHash = await bcrypt.hash(input.password, 12);
-    const user = await userRepository.create({
-      name: input.name,
-      email: input.email,
-      passwordHash
+    return prisma.$transaction(async (transaction) => {
+      const user = await userRepository.create({
+        name: input.name,
+        email: input.email,
+        passwordHash
+      }, transaction);
+      return { user, ...await sessionRepository.create(user, transaction) };
     });
-
-    return { user, accessToken: createAccessToken(user) };
   },
 
   async login(input: LoginInput) {
@@ -38,7 +25,8 @@ export const authService = {
     }
 
     const { passwordHash: _passwordHash, ...safeUser } = user;
-    return { user: safeUser, accessToken: createAccessToken(user) };
+    const credentials = await prisma.$transaction((transaction) => sessionRepository.create(safeUser, transaction));
+    return { user: safeUser, ...credentials };
   },
 
   async getCurrentUser(id: string) {

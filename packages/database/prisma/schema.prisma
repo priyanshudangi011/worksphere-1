@@ -1,6 +1,7 @@
 generator client {
-  provider = "prisma-client"
-  output   = "../../../apps/api/src/generated"
+  provider        = "prisma-client"
+  output          = "../../../apps/api/src/generated"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -105,6 +106,7 @@ model User {
   name            String
   platformRole    PlatformRole             @default(USER)
   memberships     OrganizationMembership[]
+  authSessions    AuthSession[]
   invitationsSent Invitation[]             @relation("InvitationInviter")
   tasksAssigned   Task[]                   @relation("TaskAssignee")
   comments        Comment[]
@@ -119,6 +121,29 @@ model User {
   updatedAt       DateTime                 @updatedAt
 
   @@index([createdAt])
+}
+
+model AuthSession {
+  id            String             @id @default(cuid())
+  userId        String
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens AuthRefreshToken[]
+  createdAt     DateTime           @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuthRefreshToken {
+  tokenHash   String      @id
+  sessionId   String
+  session     AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  createdAt   DateTime    @default(now())
+  consumedAt  DateTime?
+
+  @@index([sessionId])
 }
 
 model Organization {
@@ -154,13 +179,14 @@ model Invitation {
   tokenHash      String           @unique
   status         InvitationStatus @default(PENDING)
   expiresAt      DateTime
+  lastSentAt     DateTime?
   organizationId String
   invitedById    String
   organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   invitedBy      User             @relation("InvitationInviter", fields: [invitedById], references: [id], onDelete: Restrict)
   createdAt      DateTime         @default(now())
 
-  @@unique([organizationId, email, status])
+  @@unique([organizationId, email, status], map: "Invitation_organizationId_email_status_pending_key", where: raw("\"status\" = 'PENDING'"))
   @@index([email, status, expiresAt])
 }
 
@@ -200,6 +226,7 @@ model Task {
   createdBy   User?        @relation("TaskCreator", fields: [createdById], references: [id], onDelete: SetNull)
   comments    Comment[]
   attachments Attachment[]
+  version     Int          @default(1)
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 

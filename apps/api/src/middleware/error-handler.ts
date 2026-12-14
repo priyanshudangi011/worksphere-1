@@ -21,6 +21,12 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
     return;
   }
 
-  console.error(error);
+  // Exception messages and stacks can contain query parameters or connection details.
+  console.error(JSON.stringify({
+    event: "api.unhandled_error",
+    requestId: response.getHeader("X-Request-Id"),
+    method: _request.method,
+    statusCode: 500
+  }));
   response.status(500).json({ error: { message: "Internal server error" } });
 };
