@@ -27,6 +27,14 @@ Each estimate counts eight equally weighted evidence checks: core implementation
 
 Strictly fully verified including submission and review: **0 of 14**. The [local verification report](assessment-verification.md) contains the executed evidence and remaining distinctions.
 
+## Release readiness update
+
+- **Assessment 09** has an isolated Compose staging profile with separate volumes and loopback exposure. Hosted staging and Render parity remain open.
+- **Assessment 10** has an administrator-verified CODEOWNERS entry, proposed branch protection settings, and the [release readiness issue](https://github.com/priyanshudangi011/worksphere-1/issues/1). Independent review and applied branch protection require separate evidence.
+- **Assessment 11** has a local registry push and pull rehearsal. The release checklist records the commit, artifact, recovery and approval gates. Hosted publishing and rollout verification remain separate.
+- **Assessment 13** includes task update examples and probe response schemas. Newman exercised 19 requests and 25 assertions against the independent staging stack, including checks against the live specification.
+- **Assessment 14** is blocked. The current Render release stays in place until production database and attachment restore evidence and credential cutover are verified. The final submission count includes this assessment as blocked.
+
 ## Historical local implementation baseline
 
 | Assessment | Status | Handbook requirement and acceptance check | Existing evidence and verification | Remaining functionality, tests, documentation, or evidence |

@@ -7,6 +7,8 @@ dotenv.config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)) }
 const { API_PORT: port } = validateEnvironment();
 const { app } = await import("./app.js");
 const { prisma } = await import("./db/prisma.js");
+const { closeAnalyticsQueue } = await import("./jobs/analytics-queue.js");
+const { closeDomainQueue } = await import("./jobs/domain-queue.js");
 
 const server = app.listen(port, () => {
   console.log(`WorkSphere API listening on port ${port}`);
@@ -21,14 +23,15 @@ function shutdown() {
   const exitDeadline = setTimeout(() => process.exit(1), 8_000);
   server.close(async (error) => {
     clearTimeout(drainDeadline);
+    let exitCode = error ? 1 : 0;
     try {
-      await prisma.$disconnect();
-      if (error) process.exitCode = 1;
+      await Promise.all([prisma.$disconnect(), closeAnalyticsQueue(), closeDomainQueue()]);
     } catch {
       console.error(JSON.stringify({ event: "api.shutdown_failed" }));
-      process.exitCode = 1;
+      exitCode = 1;
     } finally {
       clearTimeout(exitDeadline);
+      process.exit(exitCode);
     }
   });
 }

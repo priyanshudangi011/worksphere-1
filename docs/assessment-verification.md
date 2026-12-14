@@ -14,6 +14,12 @@ docker compose -p worksphere-assessment-staging -f docker-compose.yml -f docker-
 
 Supply synthetic `JWT_SECRET` and `ANALYTICS_SERVICE_SECRET` in the process environment. Load the Playwright platform administrator fixture only in this disposable database. This profile rehearses the container boundaries locally. Render networking, managed databases, and external providers require separate verification.
 
+The rehearsal built the API, web, analytics, and worker and applied all four checked-in migrations to fresh staging volumes. Playwright passed all 15 journeys. Newman passed 19 requests and 25 assertions, including validation against the served OpenAPI schemas for liveness, readiness, and analytics. The staging and candidate frontend copies matched all 48 local source files after line-ending normalization.
+
+The initial post-browser API shutdown returned exit code 137. The API now drains HTTP traffic, disconnects Prisma and closes its queue clients under a deadline. The restart rehearsal recorded exit code 0 for both Node services and preserved 17 synthetic organizations, the Redis marker, and attachment fixture bytes. Separately, the web image was pushed to and pulled from a disposable loopback registry under the same manifest digest.
+
+The [draft PR](https://github.com/priyanshudangi011/worksphere-1/pull/2) and [release issue](https://github.com/priyanshudangi011/worksphere-1/issues/1) record collaboration evidence. Render remains blocked on verified production recovery and credential cutover evidence.
+
 ## December 14, 2026 evidence
 
 The checks used synthetic accounts, loopback endpoints, and disposable Docker volumes. The existing four Prisma migrations applied cleanly to a fresh test database. Assessment 14 and production systems were outside this run.
