@@ -90,7 +90,7 @@ export default function LoginPage() {
             Sign in securely to continue to your organization.
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+          <form method="post" onSubmit={handleSubmit} className="mt-7 space-y-5">
             {isRegistering ? (
               <FormField
                 id="name"

@@ -10,7 +10,7 @@ Each estimate counts eight equally weighted evidence checks: core implementation
 
 | Assessment | Verified | Status | Remaining evidence beyond the shared checks |
 |---|---:|---|---|
-| 01 Frontend architecture | 6/8 (75%) | Local verified | All five roles, tenant switch and keyboard navigation covered in the browser suite. |
+| 01 Frontend architecture | 6/8 (75%) | Locally verified | [Assessment 01 evidence](assessment-01-frontend.md) records 16 browser journeys and five public synthetic role smoke checks. Learner review and publication of the follow-up commit are pending. |
 | 02 Express core API | 6/8 (75%) | Local verified | Latest API suite and localhost request collection provide regression evidence. |
 | 03 PostgreSQL data model | 6/8 (75%) | Local verified | The fresh and legacy upgrade tests, transaction rollback and synthetic query plans cover the local objective. Production migration remains outside scope. |
 | 04 Authentication and authorization | 6/8 (75%) | Local verified | Refresh, revocation, tenant and role checks passed against disposable PostgreSQL. Hosted cookie behavior belongs to the excluded rollout. |
