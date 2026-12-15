@@ -27,15 +27,36 @@ async function createNotifications(
     type: NotificationType;
     title: string;
     body: string;
-    metadata?: object;
+    metadata?: Record<string, string>;
     dedupeKey: string;
   }[]
 ) {
   if (notifications.length === 0) {
     return 0;
   }
+  const taskNotifications = notifications.flatMap(({ metadata, organizationId, userId, dedupeKey }) =>
+    metadata?.taskId ? [{ taskId: metadata.taskId, organizationId, userId, dedupeKey }] : []
+  );
+  // Outbox payloads and reminder scans can outlive project access. Recheck the
+  // same task visibility used by the API before delivering any task disclosure.
+  const permitted = new Set(taskNotifications.length ? (await prisma.$queryRaw<{ dedupeKey: string }[]>`
+    SELECT candidate."dedupeKey"
+    FROM jsonb_to_recordset(${JSON.stringify(taskNotifications)}::jsonb)
+      AS candidate("taskId" text, "organizationId" text, "userId" text, "dedupeKey" text)
+    JOIN "Task" task ON task.id = candidate."taskId"
+    JOIN "Project" project ON project.id = task."projectId" AND project."organizationId" = candidate."organizationId"
+    JOIN "OrganizationMembership" membership ON membership."organizationId" = project."organizationId"
+      AND membership."userId" = candidate."userId"
+    WHERE membership.role <> 'TEAM_MEMBER' OR (
+      (task."assigneeId" = candidate."userId" OR task."createdById" = candidate."userId")
+      AND EXISTS (SELECT 1 FROM "ProjectMembership" member
+        WHERE member."projectId" = project.id AND member."userId" = candidate."userId")
+    )
+  `).map(row => row.dedupeKey) : []);
+  const visible = notifications.filter(notification => !notification.metadata?.taskId || permitted.has(notification.dedupeKey));
+  if (!visible.length) return 0;
   const result = await prisma.notification.createMany({
-    data: notifications,
+    data: visible,
     skipDuplicates: true
   });
   return result.count;
@@ -275,7 +296,7 @@ async function processDomainEvent(event: DomainEvent) {
   }
 }
 
-async function processOutbox() {
+export async function processOutbox() {
   const now = new Date();
   const leaseExpiredBefore = new Date(now.getTime() - 60_000);
   const pendingEvents = await prisma.domainEventOutbox.findMany({

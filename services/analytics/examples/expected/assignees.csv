@@ -1,0 +1,4 @@
+assignee_id,task_count,open_tasks,completed_tasks,overdue_tasks,completion_rate,completed_with_cycle_time,average_cycle_time_hours,completed_with_due_date,on_time_completed_tasks,on_time_completion_rate
+,1,1,0,0,0.0,0,,0,0,
+member-a,2,1,1,1,50.0,1,24.0,1,1,100.0
+member-b,2,0,2,0,100.0,1,72.0,1,0,0.0

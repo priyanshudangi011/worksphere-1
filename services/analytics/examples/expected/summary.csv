@@ -1,0 +1,2 @@
+organization_id,as_of_date,input_rows,accepted_rows,duplicate_rows,after_cutoff_rows,rejected_rows,superseded_rows,task_count,open_tasks,completed_tasks,overdue_tasks,completion_rate,completed_with_cycle_time,average_cycle_time_hours,completed_with_due_date,on_time_completed_tasks,on_time_completion_rate
+org-demo,2026-12-11,9,6,1,1,1,1,5,2,3,1,60.0,2,48.0,2,1,50.0

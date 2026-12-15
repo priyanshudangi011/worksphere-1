@@ -4,21 +4,69 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   node:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: worksphere
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: worksphere_task_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U worksphere -d worksphere_task_test" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
-      DATABASE_URL: postgresql://worksphere:worksphere@localhost:5432/worksphere?schema=public
+      DATABASE_URL: postgresql://worksphere:local-ci-only@127.0.0.1:5432/worksphere_task_test?schema=public
+      AUTH_LIFECYCLE_TEST_DATABASE_URL: postgresql://worksphere:local-ci-only@127.0.0.1:5432/worksphere_task_test?schema=public
+      TASK_CONCURRENCY_TEST_DATABASE_URL: postgresql://worksphere:local-ci-only@127.0.0.1:5432/worksphere_task_test?schema=public
+      REDIS_URL: redis://127.0.0.1:6379/0
+      REDIS_INTEGRATION_TEST_URL: redis://127.0.0.1:6379/15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r services/analytics/requirements.txt
       - run: npm ci
+      - run: npm run db:deploy
       - run: npm run lint
-      - run: npm run test
       - run: npm run build
+      - run: node scripts/verify-local-provider-contracts.mjs
+      - name: Test Node workspaces with local FastAPI
+        env:
+          ANALYTICS_SERVICE_SECRET: worksphere-local-analytics-test-secret
+          ANALYTICS_INTEGRATION_TEST_URL: http://127.0.0.1:58061
+        run: |
+          : "${AUTH_LIFECYCLE_TEST_DATABASE_URL:?Missing authentication integration database}"
+          : "${TASK_CONCURRENCY_TEST_DATABASE_URL:?Missing task integration database}"
+          : "${REDIS_URL:?Missing analytics integration Redis}"
+          : "${REDIS_INTEGRATION_TEST_URL:?Missing Redis integration target}"
+          : "${ANALYTICS_INTEGRATION_TEST_URL:?Missing FastAPI integration target}"
+          python -m uvicorn app.main:app --app-dir services/analytics --host 127.0.0.1 --port 58061 &
+          analytics_pid=$!
+          trap 'kill "$analytics_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 2 "$ANALYTICS_INTEGRATION_TEST_URL/ready"
+          npm run test --workspace=@worksphere/api -- --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/api-results.xml"
+          npm run test --workspace=@worksphere/web -- --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/web-results.xml"
+      - name: Verify required API suites ran
+        run: python scripts/check-api-ci-report.py "$RUNNER_TEMP/api-results.xml"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: node-test-results
+          path: ${{ runner.temp }}/*-results.xml
       - run: npm audit
 
   analytics:
@@ -30,5 +78,39 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
         working-directory: services/analytics
-      - run: python -m pytest
+      - run: python -m pytest tests --junitxml="${{ runner.temp }}/python-results.xml"
         working-directory: services/analytics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-test-results
+          path: ${{ runner.temp }}/python-results.xml
+
+  containers:
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: worksphere-local-ci-jwt-test-only
+      ANALYTICS_SERVICE_SECRET: worksphere-local-analytics-test-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: docker compose config --quiet
+      - run: docker compose build
+      - run: docker compose up -d --wait
+      - run: docker compose exec -T api npm run db:deploy
+      - run: docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U worksphere -d worksphere < apps/web/e2e/platform-admin.fixture.sql
+      - run: npm exec --workspace=@worksphere/web -- playwright install --with-deps chromium
+      - run: npm run test:e2e --workspace=@worksphere/web
+      - name: Run the localhost Postman smoke collection
+        run: npm exec --yes --package=newman@6.2.1 -- newman run docs/worksphere.postman_collection.json --bail
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-test-failures
+          path: apps/web/test-results/
+      - run: docker compose stop
+        if: always()

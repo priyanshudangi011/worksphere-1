@@ -4,9 +4,10 @@ services:
     environment:
       POSTGRES_DB: worksphere
       POSTGRES_USER: worksphere
-      POSTGRES_PASSWORD: worksphere
+      POSTGRES_PASSWORD: ${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
+    networks: [data]
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -17,8 +18,12 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    networks: [data]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -29,14 +34,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    command: ["npm", "run", "start", "--workspace=@worksphere/api"]
+    command: ["node", "apps/api/dist/server.js"]
     environment:
       API_PORT: 4000
-      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      DATABASE_URL: postgresql://worksphere:${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}@postgres:5432/worksphere?schema=public
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting}
       WEB_ORIGIN: http://localhost:3000
       REDIS_URL: redis://redis:6379
       ANALYTICS_API_URL: http://analytics:8000
+      ANALYTICS_SERVICE_SECRET: ${ANALYTICS_SERVICE_SECRET:?Set ANALYTICS_SERVICE_SECRET in .env before starting}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: WorkSphere <no-reply@worksphere.local>
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
@@ -47,7 +53,13 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
+    networks: [web, data, analytics]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
     volumes:
       - worksphere_uploads:/app/apps/api/uploads
     depends_on:
@@ -56,16 +68,19 @@ services:
       redis:
         condition: service_healthy
       analytics:
-        condition: service_started
+        condition: service_healthy
 
   worker:
     build:
       context: .
       dockerfile: Dockerfile.api
-    command: ["npm", "run", "worker", "--workspace=@worksphere/api"]
+    command: ["node", "apps/api/dist/worker.js"]
+    networks: [data, analytics]
     environment:
-      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      DATABASE_URL: postgresql://worksphere:${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}@postgres:5432/worksphere?schema=public
       REDIS_URL: redis://redis:6379
+      ANALYTICS_API_URL: http://analytics:8000
+      ANALYTICS_SERVICE_SECRET: ${ANALYTICS_SERVICE_SECRET:?Set ANALYTICS_SERVICE_SECRET in .env before starting}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_DIR: /app/apps/api/uploads
       AWS_REGION: ${AWS_REGION:-}
@@ -80,8 +95,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      analytics:
+        condition: service_healthy
 
   web:
+    init: true
+    working_dir: /app/apps/web
+    command: ["node", "node_modules/next/dist/bin/next", "start"]
     build:
       context: .
       dockerfile: Dockerfile.web
@@ -90,17 +110,38 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
   analytics:
     build:
       context: ./services/analytics
       dockerfile: Dockerfile
+    environment:
+      ANALYTICS_SERVICE_SECRET: ${ANALYTICS_SERVICE_SECRET:?Set ANALYTICS_SERVICE_SECRET in .env before starting}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    networks: [analytics]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+
+networks:
+  web:
+  data:
+  analytics:
 
 volumes:
+  redis_data:
   postgres_data:
   worksphere_uploads:

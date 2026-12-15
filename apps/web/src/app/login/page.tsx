@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { FormField } from "@/components/FormField";
 import { apiRequest, jsonBody } from "@/lib/api";
 import { getDashboardRole, type AuthUser } from "@/lib/auth";
+import { validateAuthForm, type AuthFormErrors } from "@/lib/auth-form";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,28 +15,17 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [isRegistering, setIsRegistering] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<AuthFormErrors>({});
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
 
-    if (isRegistering) {
-      if (name.trim().length < 1) {
-        setError("Name is required.");
-        return;
-      }
-      if (password.length < 12) {
-        setError("Password must be at least 12 characters.");
-        return;
-      }
-      if (password.length > 128) {
-        setError("Password must not exceed 128 characters.");
-        return;
-      }
-      if (new TextEncoder().encode(password).length > 72) {
-        setError("Password must not exceed 72 UTF-8 bytes.");
-        return;
-      }
+    setFieldErrors({});
+    const result = validateAuthForm({ name, email, password }, isRegistering);
+    if (result.errors) {
+      setFieldErrors(result.errors);
+      return;
     }
 
     try {
@@ -43,11 +33,7 @@ export default function LoginPage() {
         isRegistering ? "/auth/register" : "/auth/login",
         {
           method: "POST",
-          body: jsonBody({
-            ...(isRegistering ? { name: name.trim() } : {}),
-            email,
-            password
-          })
+          body: jsonBody(result.data)
         }
       );
       const { user } = await apiRequest<{ user: AuthUser }>("/auth/me");
@@ -104,12 +90,13 @@ export default function LoginPage() {
             Sign in securely to continue to your organization.
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+          <form method="post" onSubmit={handleSubmit} className="mt-7 space-y-5">
             {isRegistering ? (
               <FormField
                 id="name"
                 name="name"
                 label="Name"
+                error={fieldErrors.name}
                 autoComplete="name"
                 placeholder="Your name"
                 maxLength={120}
@@ -122,6 +109,7 @@ export default function LoginPage() {
               id="email"
               name="email"
               label="Email address"
+              error={fieldErrors.email}
               type="email"
               autoComplete="email"
               placeholder="you@company.com"
@@ -133,6 +121,7 @@ export default function LoginPage() {
               id="password"
               name="password"
               label="Password"
+              error={fieldErrors.password}
               type="password"
               autoComplete={isRegistering ? "new-password" : "current-password"}
               placeholder="Enter your password"
@@ -159,6 +148,7 @@ export default function LoginPage() {
               type="button"
               onClick={() => {
                 setError("");
+                setFieldErrors({});
                 setIsRegistering((registering) => !registering);
               }}
               className="font-semibold text-indigo-700 hover:text-indigo-900"

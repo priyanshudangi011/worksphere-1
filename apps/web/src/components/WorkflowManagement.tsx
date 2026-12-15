@@ -1,5 +1,7 @@
 "use client";
 
+import { Workflow as WorkflowIcon } from "lucide-react";
+import { ModuleHeading, StatusPill } from "./DashboardOverview";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest, jsonBody } from "@/lib/api";
 
@@ -136,6 +138,8 @@ export function WorkflowManagement({
   const [priority, setPriority] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -150,7 +154,7 @@ export function WorkflowManagement({
       })
       .catch((requestError: unknown) => {
         if (active) {
-          setError(requestError instanceof Error ? requestError.message : "Unable to load workflows.");
+          setLoadError(requestError instanceof Error ? requestError.message : "Unable to load workflows.");
         }
       })
       .finally(() => {
@@ -161,7 +165,7 @@ export function WorkflowManagement({
     return () => {
       active = false;
     };
-  }, [organizationPath]);
+  }, [organizationPath, revision]);
 
   async function createWorkflow(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -233,10 +237,8 @@ export function WorkflowManagement({
 
   return (
     <section id="workflows" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="font-semibold">Workflow rules</h2>
-      <p className="mt-1 text-sm text-slate-500">
-        {canManage ? "Automate notifications for organization events." : "Organization notification rules and recent runs."}
-      </p>
+      <ModuleHeading Icon={WorkflowIcon} title="Workflow rules"
+        description={canManage ? "Automate notifications for organization events." : "View organization notification rules."} />
       {error ? <p className="mt-3 text-sm text-red-700" role="alert">{error}</p> : null}
       {notice ? <p className="mt-3 text-sm text-emerald-700" role="status">{notice}</p> : null}
 
@@ -328,18 +330,21 @@ export function WorkflowManagement({
 
       {loading ? (
         <p className="mt-4 text-sm text-slate-500" role="status">Loading workflows…</p>
-      ) : workflows.length ? (
+      ) : loadError ? <div className="owner-empty mt-4"><p role="alert">{loadError}</p>
+        <button type="button" className="owner-text-link mt-2" onClick={() => { setLoading(true); setLoadError(""); setRevision(current => current + 1); }}>Retry workflows</button>
+      </div> : workflows.length ? (
         <ul className="mt-4 divide-y divide-slate-100">
           {workflows.map((workflow) => (
             <li key={workflow.id} className="py-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-semibold">{workflow.name}</h3>
+                  <div className="flex flex-wrap items-center gap-2"><h3 className="break-words text-sm font-semibold">{workflow.name}</h3>
+                    <StatusPill status={workflow.enabled ? "ENABLED" : "PAUSED"} />
+                  </div>
                   <p className="mt-1 text-xs text-slate-500">
                     {label(workflow.trigger)} · {label(workflow.action)}
                     {workflow.conditions?.status ? ` · ${label(workflow.conditions.status)}` : ""}
                     {workflow.conditions?.priority ? ` · ${label(workflow.conditions.priority)}` : ""}
-                    {" · "}{workflow.enabled ? "Enabled" : "Paused"}
                   </p>
                 </div>
                 {canManage ? (

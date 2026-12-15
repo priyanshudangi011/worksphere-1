@@ -46,6 +46,8 @@ services:
           type: web
           name: priyanshudangi-worksphere-1-analytics
           envVarKey: RENDER_EXTERNAL_URL
+      - key: ANALYTICS_SERVICE_SECRET
+        sync: false
 
   - type: web
     name: priyanshudangi-worksphere-1-analytics
@@ -55,6 +57,9 @@ services:
     dockerfilePath: ./services/analytics/Dockerfile
     dockerContext: ./services/analytics
     healthCheckPath: /health
+    envVars:
+      - key: ANALYTICS_SERVICE_SECRET
+        sync: false
 
   - type: keyvalue
     name: priyanshudangi-worksphere-1-redis

@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../../test/auth-fixtures.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     organizationMembership: { findUnique: mocks.membershipFindUnique },
     auditLog: {
       findMany: mocks.auditFindMany,
@@ -26,7 +27,7 @@ const organizationId = "audit-org-1";
 const userId = "auditor-1";
 
 function requestWithRole(role: OrganizationRole) {
-  const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  const token = testAccessToken(secret, userId);
   mocks.membershipFindUnique.mockResolvedValue({ role });
   return request(app)
     .get(`/api/v1/organizations/${organizationId}/audit-logs?page=2&pageSize=10`)
@@ -63,7 +64,7 @@ describe("organization audit log API", () => {
   });
 
   it("does not expose audit mutations", async () => {
-    const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+    const token = testAccessToken(secret, userId);
     mocks.membershipFindUnique.mockResolvedValue({ role: OrganizationRole.AUDITOR });
 
     const response = await request(app)

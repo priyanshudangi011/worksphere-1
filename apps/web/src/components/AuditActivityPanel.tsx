@@ -1,9 +1,12 @@
 "use client";
 
+import { ShieldCheck } from "lucide-react";
+import { ModuleHeading, StatusPill } from "./DashboardOverview";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "@/lib/api";
 
-type AuditEvent = {
+export type AuditEvent = {
   id: string;
   actor: { name: string } | null;
   action: string;
@@ -17,6 +20,18 @@ type AuditPage = {
   pageSize: number;
   total: number;
 };
+
+export function useRecentAuditActivity(organizationPath: string, revision: number) {
+  return useQuery({
+    queryKey: ["overview-audit-activity", organizationPath, revision],
+    queryFn: ({ signal }) => apiRequest<{ events: AuditEvent[]; pagination: AuditPage }>(
+      `${organizationPath}/audit-logs?page=1&pageSize=4`, { signal, cache: "no-store" }
+    ),
+    enabled: Boolean(organizationPath),
+    gcTime: 60_000,
+    retry: false
+  });
+}
 
 function dateLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -33,6 +48,7 @@ export function AuditActivityPanel({ organizationPath }: { organizationPath: str
   const [action, setAction] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -68,7 +84,7 @@ export function AuditActivityPanel({ organizationPath }: { organizationPath: str
     return () => {
       active = false;
     };
-  }, [organizationPath, page, pagination.pageSize, resourceType, action]);
+  }, [organizationPath, page, pagination.pageSize, resourceType, action, revision]);
 
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -88,10 +104,9 @@ export function AuditActivityPanel({ organizationPath }: { organizationPath: str
   return (
     <section id="activity" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div id="audit-logs">
-        <h2 className="font-semibold">Audit activity</h2>
-        <p className="mt-1 text-sm text-slate-500">Read-only organization activity with server-side filters.</p>
+        <ModuleHeading Icon={ShieldCheck} title="Audit activity" description="Review organization events and narrow results by resource type or action." />
       </div>
-      <form onSubmit={applyFilters} className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto]">
+      <form onSubmit={applyFilters} className="mt-4 grid gap-3 rounded-xl border border-violet-100 bg-violet-50/50 p-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
         <label className="text-xs font-medium text-slate-700">
           Resource type
           <input
@@ -124,17 +139,23 @@ export function AuditActivityPanel({ organizationPath }: { organizationPath: str
         </button>
       </form>
 
-      {error ? <p className="mt-3 text-sm text-red-700" role="alert">{error}</p> : null}
       {loading ? (
         <p className="mt-4 text-sm text-slate-500" role="status">Loading audit activity…</p>
-      ) : events.length ? (
+      ) : error ? <div className="owner-empty mt-4"><p role="alert">{error}</p>
+        <button type="button" className="owner-text-link mt-2" onClick={() => setRevision(current => current + 1)}>Retry audit log</button>
+      </div> : events.length ? (
         <>
           <ul className="mt-3 divide-y divide-slate-100">
             {events.map((event) => (
-              <li key={event.id} className="py-3 text-sm">
-                <strong>{event.action}</strong>
-                <span className="text-slate-600"> · {event.resourceType} · {event.actor?.name ?? "System"}</span>
-                <p className="mt-1 text-xs text-slate-400">{dateLabel(event.createdAt)}</p>
+              <li key={event.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0">
+                  <p className="break-words font-semibold">{event.action}</p>
+                  <p className="mt-1 text-xs text-slate-600">{event.actor?.name ?? "System"}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill status={event.resourceType.toUpperCase()} />
+                  <time dateTime={event.createdAt} className="text-xs text-slate-600">{dateLabel(event.createdAt)}</time>
+                </div>
               </li>
             ))}
           </ul>

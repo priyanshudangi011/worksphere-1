@@ -1,0 +1,79 @@
+name: Staging release
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approved-staging-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'priyanshudangi011/worksphere-1' &&
+      github.event.sender.login == 'priyanshudangi011' &&
+      github.event.pull_request.number == 2 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.label.name == format('ghcr-sha-{0}', github.event.pull_request.head.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    env:
+      RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify successful push CI at approved commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          run=$(gh run list --workflow ci.yml --event push --commit "$RELEASE_SHA" --limit 1 --json conclusion,databaseId --jq '.[] | select(.conclusion == "success") | .databaseId')
+          test -n "$run"
+          echo "SOURCE_CI_RUN=$run" >> "$GITHUB_ENV"
+      - name: Publish and verify digest references
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-staging-images.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-image-manifest
+          path: release-images.json
+          if-no-files-found: error
+
+  stage:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-image-manifest
+      - name: Deploy to disposable staging and capture smoke evidence
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: bash scripts/smoke-staging-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-verification
+          path: |
+            release-images.json
+            staging-smoke.txt
+          if-no-files-found: error

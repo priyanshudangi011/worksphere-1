@@ -9,6 +9,7 @@ import { projectRouter } from "../projects/project.routes.js";
 import { auditRouter } from "../audit/audit.routes.js";
 import { workflowRouter } from "../workflows/workflow.routes.js";
 import { analyticsRouter } from "../analytics/analytics.routes.js";
+import { streamWorkspaceEvents } from "./workspace-events.js";
 import {
   createOrganizationSchema,
   updateOrganizationSchema
@@ -25,6 +26,11 @@ organizationRouter.post(
   organizationController.create
 );
 organizationRouter.get("/", organizationController.list);
+organizationRouter.get(
+  "/:organizationId/events",
+  requireOrganizationRole(...allOrganizationRoles),
+  streamWorkspaceEvents
+);
 organizationRouter.get(
   "/:organizationId/members",
   requireOrganizationRole(OrganizationRole.ORGANIZATION_OWNER),

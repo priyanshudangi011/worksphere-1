@@ -19,8 +19,10 @@ type RoleGuardProps = {
 export function RoleGuard({ role, children }: RoleGuardProps) {
   const router = useRouter();
   const requestedOrganizationId = useSearchParams().get("organizationId");
-  const [session, setSession] = useState<DashboardSession | null>(null);
-  const [error, setError] = useState("");
+  const requestKey = JSON.stringify([role, requestedOrganizationId]);
+  const [result, setResult] = useState<
+    { key: string; session: DashboardSession } | { key: string; error: string } | null
+  >(null);
 
   useEffect(() => {
     let active = true;
@@ -45,7 +47,7 @@ export function RoleGuard({ role, children }: RoleGuardProps) {
           router.replace(`/dashboard/${currentRole}${organizationQuery}`);
           return;
         }
-        setSession(currentSession);
+        setResult({ key: requestKey, session: currentSession });
       })
       .catch((requestError: unknown) => {
         if (!active) {
@@ -55,22 +57,25 @@ export function RoleGuard({ role, children }: RoleGuardProps) {
           router.replace("/login");
           return;
         }
-        setError(requestError instanceof Error ? requestError.message : "Unable to verify your session.");
+        setResult({
+          key: requestKey,
+          error: requestError instanceof Error ? requestError.message : "Unable to verify your session."
+        });
       });
     return () => {
       active = false;
     };
-  }, [role, router, requestedOrganizationId]);
+  }, [role, router, requestedOrganizationId, requestKey]);
 
-  if (error) {
+  if (result?.key === requestKey && "error" in result) {
     return (
       <main className="grid min-h-screen place-items-center bg-slate-50 px-5">
-        <p className="text-sm text-red-700" role="alert">{error}</p>
+        <p className="text-sm text-red-700" role="alert">{result.error}</p>
       </main>
     );
   }
 
-  if (!session) {
+  if (result?.key !== requestKey || !("session" in result)) {
     return (
       <main className="grid min-h-screen place-items-center bg-slate-50 px-5">
         <p className="text-sm text-slate-500" role="status">Checking workspace access…</p>
@@ -78,5 +83,5 @@ export function RoleGuard({ role, children }: RoleGuardProps) {
     );
   }
 
-  return children(session);
+  return children(result.session);
 }

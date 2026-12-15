@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { AppError } from "../../errors/app-error.js";
 import { auditedMutation } from "../audit/audited-mutation.js";
 import { projectService } from "./project.service.js";
+import { projectQuerySchema } from "./project.schemas.js";
 
 function getParam(request: Request, key: string) {
   const value = request.params[key];
@@ -45,11 +46,18 @@ export const projectController = {
 
   async list(request: Request, response: Response) {
     const userId = getUserId(request);
+    const query = Object.keys(request.query).length ? projectQuerySchema.parse(request.query) : undefined;
     const projects = await projectService.list(
       getParam(request, "organizationId"),
       userId,
-      request.auth?.organizationRole === "TEAM_MEMBER"
+      request.auth?.organizationRole === "TEAM_MEMBER",
+      query
     );
+    if (query) {
+      response.status(200).json({ projects: projects.slice(0, query.pageSize),
+        pagination: { page: query.page, pageSize: query.pageSize, hasNext: projects.length > query.pageSize } });
+      return;
+    }
     response.status(200).json({ projects });
   },
 

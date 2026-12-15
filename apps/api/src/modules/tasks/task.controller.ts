@@ -4,7 +4,17 @@ import { OrganizationRole } from "../../generated/client.js";
 import { AppError } from "../../errors/app-error.js";
 import { auditedMutation } from "../audit/audited-mutation.js";
 import { taskService } from "./task.service.js";
-import { taskQuerySchema } from "./task.schemas.js";
+import { parentCandidatesQuerySchema, taskQuerySchema } from "./task.schemas.js";
+import type { TaskRecord } from "./task.repository.js";
+
+function taskSnapshot({ assignee: _assignee, _count, dueAt, createdAt, updatedAt, ...fields }: TaskRecord) {
+  return {
+    ...fields,
+    dueAt: dueAt?.toISOString() ?? null,
+    createdAt: createdAt.toISOString(),
+    updatedAt: updatedAt.toISOString()
+  };
+}
 
 function getParam(request: Request, key: string) {
   const value = request.params[key];
@@ -40,8 +50,8 @@ export const taskController = {
       getRole(request)
     );
     response.status(200).json({
-      tasks,
-      pagination: { page: query.page, pageSize: query.pageSize }
+      tasks: tasks.slice(0, query.pageSize),
+      pagination: { page: query.page, pageSize: query.pageSize, hasNext: tasks.length > query.pageSize }
     });
   },
 
@@ -49,9 +59,20 @@ export const taskController = {
     const task = await taskService.get(
       getParam(request, "organizationId"),
       getParam(request, "projectId"),
-      getParam(request, "taskId")
+      getParam(request, "taskId"),
+      getUserId(request),
+      getRole(request)
     );
     response.status(200).json({ task });
+  },
+
+  async parentCandidates(request: Request, response: Response) {
+    const query = parentCandidatesQuerySchema.parse(request.query);
+    const tasks = await taskService.parentCandidates(getParam(request, "organizationId"),
+      getParam(request, "projectId"), getParam(request, "taskId"), query);
+    response.set("Cache-Control", "no-store").json({
+      tasks: tasks.slice(0, query.pageSize), pagination: { hasNext: tasks.length > query.pageSize }
+    });
   },
 
   async create(request: Request, response: Response) {
@@ -90,19 +111,19 @@ export const taskController = {
     const organizationId = getParam(request, "organizationId");
     const projectId = getParam(request, "projectId");
     const taskId = getParam(request, "taskId");
-    const task = await auditedMutation(
+    const { after: task } = await auditedMutation(
       (transaction) => taskService.update(organizationId, projectId, taskId, request.body, transaction),
-      () => ({
+      ({ before, after }) => ({
         organizationId,
         actorId: getUserId(request),
         action: "task.updated",
         resourceType: "task",
         resourceId: taskId,
-        metadata: { projectId }
+        metadata: { projectId, before: taskSnapshot(before), after: taskSnapshot(after) }
       }),
-      (result) => ({
+      ({ after: result }) => ({
         type: "task.updated",
-        eventKey: `task-updated-${result.id}-${result.updatedAt.getTime()}`,
+        eventKey: `task-updated-${result.id}-v${result.version}`,
         organizationId,
         actorId: getUserId(request),
         projectId,
@@ -122,7 +143,7 @@ export const taskController = {
     const organizationId = getParam(request, "organizationId");
     const projectId = getParam(request, "projectId");
     const taskId = getParam(request, "taskId");
-    const task = await auditedMutation(
+    const { after: task } = await auditedMutation(
       (transaction) => taskService.updateStatus(
         organizationId,
         projectId,
@@ -132,17 +153,17 @@ export const taskController = {
         request.body,
         transaction
       ),
-      (result) => ({
+      ({ before, after }) => ({
         organizationId,
         actorId: getUserId(request),
         action: "task.status_changed",
         resourceType: "task",
         resourceId: taskId,
-        metadata: { projectId, status: result.status }
+        metadata: { projectId, status: after.status, before: taskSnapshot(before), after: taskSnapshot(after) }
       }),
-      (result) => ({
+      ({ after: result }) => ({
         type: "task.status_changed",
-        eventKey: `task-status-${result.id}-${result.updatedAt.getTime()}`,
+        eventKey: `task-status-${result.id}-v${result.version}`,
         organizationId,
         actorId: getUserId(request),
         projectId,
@@ -264,6 +285,9 @@ export const taskController = {
       getParam(request, "taskId"),
       getParam(request, "attachmentId")
     );
+    if (attachment.uploadedById !== getUserId(request)) {
+      throw new AppError("Only the attachment uploader can upload its content.", 403);
+    }
     const contentType = request.header("content-type")?.split(";")[0]?.trim();
     if (contentType !== attachment.mimeType) {
       throw new AppError("Attachment content type does not match its metadata.", 415);

@@ -4,6 +4,7 @@ import type {
   AddProjectMemberInput,
   CreateMilestoneInput,
   CreateProjectInput,
+  ProjectQuery,
   UpdateMilestoneInput,
   UpdateProjectInput
 } from "./project.schemas.js";
@@ -19,8 +20,8 @@ export const projectService = {
     return projectRepository.create(organizationId, userId, input, transaction);
   },
 
-  list(organizationId: string, userId: string, isTeamMember: boolean) {
-    return projectRepository.list(organizationId, userId, isTeamMember);
+  list(organizationId: string, userId: string, isTeamMember: boolean, query?: ProjectQuery) {
+    return projectRepository.list(organizationId, userId, isTeamMember, query);
   },
 
   listMembers(organizationId: string, projectId: string) {

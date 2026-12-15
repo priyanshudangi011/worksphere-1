@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { Activity, Building2, ClipboardList, FolderKanban, Users } from "lucide-react";
+import { DashboardHeading, DashboardMetrics, DashboardPanel, DashboardPanelState, ModuleHeading } from "./DashboardOverview";
 import { apiRequest } from "@/lib/api";
 
 type JobStatus = {
@@ -90,10 +92,12 @@ function dateLabel(value: string) {
 
 export function PlatformAdminDashboard({
   jobStatus,
-  jobError
+  jobError,
+  onRetryJobs
 }: {
   jobStatus: JobStatus | null;
   jobError: string;
+  onRetryJobs: () => void;
 }) {
   const [summary, setSummary] = useState<AdminSummary | null>(null);
   const [organizations, setOrganizations] = useState<OrganizationRow[]>([]);
@@ -118,13 +122,15 @@ export function PlatformAdminDashboard({
   const [loading, setLoading] = useState(true);
   const [retryingId, setRetryingId] = useState("");
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [loadRevision, setLoadRevision] = useState(0);
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
     let active = true;
     async function loadPlatformData() {
       setLoading(true);
-      setError("");
+      setLoadError("");
       const organizationQuery = new URLSearchParams({
         page: String(organizationPage),
         pageSize: "10"
@@ -157,7 +163,7 @@ export function PlatformAdminDashboard({
         }
       } catch (requestError) {
         if (active) {
-          setError(requestError instanceof Error ? requestError.message : "Unable to load platform data.");
+          setLoadError(requestError instanceof Error ? requestError.message : "Unable to load platform data.");
         }
       } finally {
         if (active) {
@@ -169,7 +175,7 @@ export function PlatformAdminDashboard({
     return () => {
       active = false;
     };
-  }, [organizationPage, organizationSearch, userPage, userSearch]);
+  }, [organizationPage, organizationSearch, userPage, userSearch, loadRevision]);
 
   function applyOrganizationSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -203,37 +209,37 @@ export function PlatformAdminDashboard({
 
   return (
     <main id="overview" className="mx-auto max-w-7xl space-y-8 px-5 py-8 sm:px-8">
-      <header>
-        <p className="text-sm font-medium text-indigo-700">Platform administrator</p>
-        <h1 className="mt-1 text-2xl font-bold">Platform overview</h1>
-        <p className="mt-2 text-sm text-slate-500">Live platform records and background processing state.</p>
-      </header>
-      <InlineError message={error || jobError} />
+      <DashboardHeading eyebrow="Platform administrator" title="Platform overview"
+        description="Organization and account directories, platform totals, and background operations." />
+      <InlineError message={loadError || error || jobError} />
+      {loadError && <button type="button" className="owner-text-link" onClick={() => setLoadRevision(current => current + 1)}>
+        Retry platform data
+      </button>}
       {notice ? <p className="text-sm text-emerald-700" role="status">{notice}</p> : null}
 
-      <section id="reports" aria-label="Platform reports" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          ["Users", summary?.users],
-          ["Organizations", summary?.organizations],
-          ["Projects", summary?.projects],
-          ["Tasks", summary?.tasks]
-        ].map(([label, count]) => (
-          <article key={label} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">{label}</p>
-            <p className="mt-3 text-3xl font-bold">
-              {loading && count === undefined ? "…" : count ?? "—"}
-            </p>
-          </article>
-        ))}
-      </section>
+      <DashboardMetrics id="reports" label="Platform reports" metrics={[
+        { label: "Users", value: loadError ? undefined : summary?.users, Icon: Users, loading },
+        { label: "Organizations", value: loadError ? undefined : summary?.organizations, Icon: Building2, loading },
+        { label: "Projects", value: loadError ? undefined : summary?.projects, Icon: FolderKanban, loading },
+        { label: "Tasks", value: loadError ? undefined : summary?.tasks, Icon: ClipboardList, loading }
+      ]} />
+      <DashboardPanel title="Recent outbox failures" Icon={Activity} description="Up to four of the latest failed events."
+        link={{ href: "#jobs", label: "Open queue and outbox" }}>
+        <DashboardPanelState state={loading ? "loading" : loadError ? "error" : "ready"}
+          name="outbox activity" empty="No failed outbox events.">
+          {failedEvents.length ? <ul className="mt-3 divide-y divide-slate-100 text-sm">
+            {failedEvents.slice(0, 4).map(event => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-3">
+              <span className="min-w-0 break-words font-medium">{event.eventType} · {event.attempts} attempts</span>
+              <time className="text-xs text-slate-600" dateTime={event.createdAt}>{dateLabel(event.createdAt)}</time>
+            </li>)}
+          </ul> : null}
+        </DashboardPanelState>
+      </DashboardPanel>
 
-      <section id="organizations" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section id="organizations" className="owner-card min-w-0 p-5 sm:p-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-semibold">Organizations</h2>
-            <p className="mt-1 text-sm text-slate-500">Platform-wide organization directory.</p>
-          </div>
-          <form onSubmit={applyOrganizationSearch} className="flex gap-2">
+          <ModuleHeading title="Organizations" Icon={Building2} description="Platform-wide organization directory." />
+          <form onSubmit={applyOrganizationSearch} className="flex w-full min-w-0 gap-2 sm:w-auto">
             <label className="sr-only" htmlFor="admin-organization-search">Search organizations</label>
             <input
               id="admin-organization-search"
@@ -241,12 +247,12 @@ export function PlatformAdminDashboard({
               onChange={(event) => setOrganizationSearchInput(event.target.value)}
               maxLength={100}
               placeholder="Search organizations"
-              className="min-w-0 rounded border border-slate-300 px-3 py-2 text-sm"
+              className="min-w-0 flex-1 rounded border border-slate-300 px-3 py-2 text-sm"
             />
             <button className="rounded border border-slate-300 px-3 py-2 text-xs font-semibold">Search</button>
           </form>
         </div>
-        {loading ? <p className="mt-4 text-sm text-slate-500" role="status">Loading organizations…</p> : organizations.length ? (
+        {loading ? <p className="mt-4 text-sm text-slate-500" role="status">Loading organizations…</p> : loadError ? <p className="owner-empty mt-4">Organization directory unavailable.</p> : organizations.length ? (
           <>
             <ul className="mt-3 divide-y divide-slate-100">
               {organizations.map((organization) => (
@@ -264,13 +270,10 @@ export function PlatformAdminDashboard({
         ) : <p className="mt-4 text-sm text-slate-500">{organizationSearch ? "No organizations match this search." : "No organizations yet."}</p>}
       </section>
 
-      <section id="team" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section id="team" className="owner-card min-w-0 p-5 sm:p-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-semibold">Users</h2>
-            <p className="mt-1 text-sm text-slate-500">Safe account metadata and organization membership counts.</p>
-          </div>
-          <form onSubmit={applyUserSearch} className="flex gap-2">
+          <ModuleHeading title="Users" Icon={Users} description="Safe account metadata and organization membership counts." />
+          <form onSubmit={applyUserSearch} className="flex w-full min-w-0 gap-2 sm:w-auto">
             <label className="sr-only" htmlFor="admin-user-search">Search users</label>
             <input
               id="admin-user-search"
@@ -278,19 +281,19 @@ export function PlatformAdminDashboard({
               onChange={(event) => setUserSearchInput(event.target.value)}
               maxLength={100}
               placeholder="Search users"
-              className="min-w-0 rounded border border-slate-300 px-3 py-2 text-sm"
+              className="min-w-0 flex-1 rounded border border-slate-300 px-3 py-2 text-sm"
             />
             <button className="rounded border border-slate-300 px-3 py-2 text-xs font-semibold">Search</button>
           </form>
         </div>
-        {loading ? <p className="mt-4 text-sm text-slate-500" role="status">Loading users…</p> : users.length ? (
+        {loading ? <p className="mt-4 text-sm text-slate-500" role="status">Loading users…</p> : loadError ? <p className="owner-empty mt-4">User directory unavailable.</p> : users.length ? (
           <>
             <ul className="mt-3 divide-y divide-slate-100">
               {users.map((user) => (
                 <li key={user.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
                   <div>
                     <p className="font-medium">{user.name}</p>
-                    <p className="text-xs text-slate-500">{user.email} · {user.platformRole.replaceAll("_", " ")}</p>
+                    <p className="break-all text-xs text-slate-500">{user.email} · {user.platformRole.replaceAll("_", " ")}</p>
                   </div>
                   <p className="text-xs text-slate-500">{user._count.memberships} organizations · Joined {dateLabel(user.createdAt)}</p>
                 </li>
@@ -301,10 +304,12 @@ export function PlatformAdminDashboard({
         ) : <p className="mt-4 text-sm text-slate-500">{userSearch ? "No users match this search." : "No users yet."}</p>}
       </section>
 
-      <section id="jobs" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="font-semibold">Queue and outbox</h2>
+      <section id="jobs" className="owner-card min-w-0 p-5 sm:p-6">
+        <ModuleHeading title="Queue and outbox" Icon={Activity} description="Background job counts and failed event recovery." />
         {!jobStatus && jobError ? (
-          <p className="mt-3 text-sm text-red-700" role="alert">Queue metrics could not be loaded.</p>
+          <p className="mt-3 text-sm text-red-700" role="alert">Queue metrics could not be loaded.{" "}
+            <button type="button" className="owner-text-link" onClick={onRetryJobs}>Retry queue metrics</button>
+          </p>
         ) : null}
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {Object.entries(jobStatus?.jobs ?? {}).map(([status, count]) => (
@@ -321,7 +326,7 @@ export function PlatformAdminDashboard({
           ))}
         </div>
         <h3 className="mt-6 text-sm font-semibold">Failed outbox events</h3>
-        {loading ? <p className="mt-3 text-sm text-slate-500" role="status">Loading failed events…</p> : failedEvents.length ? (
+        {loading ? <p className="mt-3 text-sm text-slate-500" role="status">Loading failed events…</p> : loadError ? <p className="owner-empty mt-4">Failed events unavailable.</p> : failedEvents.length ? (
           <ul className="mt-2 divide-y divide-slate-100">
             {failedEvents.map((event) => (
               <li key={event.id} className="flex flex-wrap items-start justify-between gap-3 py-3">

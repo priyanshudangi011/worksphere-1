@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../../test/auth-fixtures.js";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     organization: {
       findMany: mocks.organizationFindMany,
       findFirst: mocks.organizationFindFirst,
@@ -49,7 +50,7 @@ const ownerId = "owner-user-1";
 const organizationId = "organization-1";
 
 function bearerToken(userId = ownerId) {
-  return jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  return testAccessToken(secret, userId);
 }
 
 function authenticatedRequest(path: string, userId?: string) {
@@ -328,7 +329,7 @@ describe("organization API", () => {
     });
     expect(mocks.taskUpdateMany).toHaveBeenCalledWith({
       where: { assigneeId: memberUserId, project: { organizationId } },
-      data: { assigneeId: null }
+      data: { assigneeId: null, version: { increment: 1 } }
     });
     expect(mocks.auditCreate).toHaveBeenCalledWith({
       data: {

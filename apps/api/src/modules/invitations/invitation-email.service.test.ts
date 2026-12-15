@@ -55,7 +55,21 @@ describe("invitation email service", () => {
       subject: "Invitation to join <Design & Co>",
       text: "You have been invited to join <Design & Co> as TEAM_MEMBER. Accept the invitation: https://worksphere.example/accept-invitation?token=token%26value%3D1",
       html: "<p>You have been invited to join <strong>&lt;Design &amp; Co&gt;</strong> as TEAM_MEMBER.</p><p><a href=\"https://worksphere.example/accept-invitation?token=token%26value%3D1\">Accept invitation</a></p>"
+    }, { idempotencyKey: expect.stringMatching(/^invitation\/[a-f0-9]{64}$/), signal: expect.any(AbortSignal) });
+  });
+
+  it("retries a transient response with the same key and rotates the key for a new token", async () => {
+    mocks.send.mockResolvedValueOnce({
+      data: null,
+      error: { name: "application_error", statusCode: 503 }
     });
+    await expect(invitationEmailService.send(invitation)).resolves.toBe("sent");
+    await expect(invitationEmailService.send({ ...invitation, token: "rotated-token" })).resolves.toBe("sent");
+    const [, firstOptions] = mocks.send.mock.calls[0];
+    const [, retryOptions] = mocks.send.mock.calls[1];
+    const [, rotatedOptions] = mocks.send.mock.calls[2];
+    expect(retryOptions.idempotencyKey).toBe(firstOptions.idempotencyKey);
+    expect(rotatedOptions.idempotencyKey).not.toBe(firstOptions.idempotencyKey);
   });
 
   it("preserves safe Resend error details and redacts secrets from API rejections", async () => {
@@ -76,6 +90,7 @@ describe("invitation email service", () => {
         "Rejected [REDACTED]; invitation [REDACTED]; encoded [REDACTED]; Authorization: [REDACTED]",
       statusCode: 422
     });
+    expect(mocks.send).toHaveBeenCalledTimes(1);
   });
 
   it("throws a safe error when Resend does not return a confirmation id", async () => {

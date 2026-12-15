@@ -1,0 +1,14 @@
+# Apply last, with docker-compose.yml and docker-compose.staging.yml.
+services:
+  api:
+    build: !reset null
+    image: ${RELEASE_API_IMAGE:?Set the digest-pinned API image}
+  worker:
+    build: !reset null
+    image: ${RELEASE_API_IMAGE:?Set the digest-pinned API image}
+  web:
+    build: !reset null
+    image: ${RELEASE_WEB_IMAGE:?Set the digest-pinned web image}
+  analytics:
+    build: !reset null
+    image: ${RELEASE_ANALYTICS_IMAGE:?Set the digest-pinned analytics image}

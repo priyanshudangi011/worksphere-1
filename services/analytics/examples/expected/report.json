@@ -1,0 +1,10 @@
+{"organization_id": "org-demo", "as_of_date": "2026-12-11",
+"assignees": [
+{"assignee_id": null, "task_count": 1, "open_tasks": 1, "completed_tasks": 0, "overdue_tasks": 0, "completion_rate": 0.0, "completed_with_cycle_time": 0, "average_cycle_time_hours": null, "completed_with_due_date": 0, "on_time_completed_tasks": 0, "on_time_completion_rate": null},
+{"assignee_id": "member-a", "task_count": 2, "open_tasks": 1, "completed_tasks": 1, "overdue_tasks": 1, "completion_rate": 50.0, "completed_with_cycle_time": 1, "average_cycle_time_hours": 24.0, "completed_with_due_date": 1, "on_time_completed_tasks": 1, "on_time_completion_rate": 100.0},
+{"assignee_id": "member-b", "task_count": 2, "open_tasks": 0, "completed_tasks": 2, "overdue_tasks": 0, "completion_rate": 100.0, "completed_with_cycle_time": 1, "average_cycle_time_hours": 72.0, "completed_with_due_date": 1, "on_time_completed_tasks": 0, "on_time_completion_rate": 0.0}
+],
+"overdue_tasks": [
+{"task_id": "task-2", "assignee_id": "member-a", "status": "BLOCKED", "due_date": "2026-12-09", "days_overdue": 2}
+],
+"summary": {"input_rows": 9, "accepted_rows": 6, "duplicate_rows": 1, "after_cutoff_rows": 1, "rejected_rows": 1, "superseded_rows": 1, "task_count": 5, "open_tasks": 2, "completed_tasks": 3, "overdue_tasks": 1, "completion_rate": 60.0, "completed_with_cycle_time": 2, "average_cycle_time_hours": 48.0, "completed_with_due_date": 2, "on_time_completed_tasks": 1, "on_time_completion_rate": 50.0}}

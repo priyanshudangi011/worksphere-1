@@ -1,5 +1,7 @@
 "use client";
 
+import { Settings2 } from "lucide-react";
+import { ModuleHeading } from "./DashboardOverview";
 import { useState, type FormEvent } from "react";
 import { apiRequest, jsonBody } from "@/lib/api";
 
@@ -38,7 +40,7 @@ export function OrganizationSettings({
 
   return (
     <section id="organization-settings" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="font-semibold">Organization settings</h2>
+      <ModuleHeading title="Organization settings" Icon={Settings2} description="Update how this organization is named in WorkSphere." />
       <form onSubmit={saveOrganization} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1">
           <label htmlFor="organization-name" className="mb-1.5 block text-sm font-medium text-slate-700">

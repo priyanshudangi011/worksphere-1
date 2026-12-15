@@ -2,6 +2,92 @@ import { Router } from "express";
 
 export const openApiRouter = Router();
 const sessionSecurity = [{ cookieAuth: [] }, { bearerAuth: [] }];
+const taskPath = "/api/v1/organizations/{organizationId}/projects/{projectId}/tasks/{taskId}";
+const taskStatusPath = `${taskPath}/status`;
+const analyticsSummaryPath = "/api/v1/organizations/{organizationId}/analytics/summary";
+const analyticsCount = { type: "integer", minimum: 0 };
+const analyticsCycleTime = {
+  type: ["number", "null"],
+  minimum: 0,
+  description: "Mean hours from creation to evidenced completion. Null when no completion timestamps are available."
+};
+const workloadProperties = {
+  assignee_id: { type: ["string", "null"], description: "Current assignee ID. Null represents unassigned tasks." },
+  task_count: analyticsCount,
+  open_task_count: analyticsCount,
+  completed_task_count: analyticsCount,
+  overdue_task_count: analyticsCount,
+  completed_with_cycle_time: analyticsCount,
+  average_cycle_time_hours: analyticsCycleTime
+};
+const summaryProperties = {
+  project_count: analyticsCount,
+  active_project_count: analyticsCount,
+  task_count: analyticsCount,
+  completed_task_count: analyticsCount,
+  overdue_task_count: analyticsCount,
+  task_completion_rate: { type: "number", minimum: 0, maximum: 100 },
+  completed_with_cycle_time: analyticsCount,
+  average_cycle_time_hours: analyticsCycleTime,
+  workload_by_assignee: {
+    type: "array",
+    items: { type: "object", required: Object.keys(workloadProperties), properties: workloadProperties }
+  }
+};
+const taskStatuses = ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "BLOCKED"];
+const taskVersion = {
+  type: "integer",
+  minimum: 1,
+  maximum: 2147483647,
+  description: "The task version returned by the most recent read or mutation."
+};
+
+function probeResponse(description: string, status: "ok" | "ready" | "unavailable") {
+  return {
+    description,
+    content: { "application/json": {
+      schema: {
+        type: "object",
+        required: ["status", "service"],
+        additionalProperties: false,
+        properties: {
+          status: { type: "string", enum: [status] },
+          service: { type: "string", enum: ["worksphere-api"] }
+        }
+      },
+      example: { status, service: "worksphere-api" }
+    } }
+  };
+}
+
+function taskUpdateRequestBody(statusOnly: boolean) {
+  return {
+    required: true,
+    content: {
+      "application/json": {
+        example: statusOnly ? { version: 1, status: "DONE" } : { version: 1, title: "Review release checklist" },
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: statusOnly ? ["version", "status"] : ["version"],
+          minProperties: 2,
+          properties: {
+            version: taskVersion,
+            status: { type: "string", enum: taskStatuses },
+            ...(statusOnly ? {} : {
+              title: { type: "string", minLength: 2, maxLength: 200 },
+              description: { type: ["string", "null"], maxLength: 10000 },
+              priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+              assigneeId: { type: ["string", "null"], minLength: 1, maxLength: 128 },
+              parentId: { type: ["string", "null"], minLength: 1, maxLength: 128 },
+              dueAt: { type: ["string", "null"], format: "date-time" }
+            })
+          }
+        }
+      }
+    }
+  };
+}
 
 const featurePaths: Record<string, Record<string, string>> = {
   "/api/v1/invitations/accept": { post: "Accept an organization invitation" },
@@ -35,6 +121,9 @@ const featurePaths: Record<string, Record<string, string>> = {
   "/api/v1/organizations/{organizationId}/invitations/{invitationId}": {
     delete: "Revoke an invitation"
   },
+  "/api/v1/organizations/{organizationId}/invitations/{invitationId}/resend": {
+    post: "Resend a pending invitation"
+  },
   "/api/v1/organizations/{organizationId}/projects": {
     get: "List organization projects",
     post: "Create a project"
@@ -63,14 +152,15 @@ const featurePaths: Record<string, Record<string, string>> = {
     get: "List project tasks",
     post: "Create a project task"
   },
-  "/api/v1/organizations/{organizationId}/projects/{projectId}/tasks/{taskId}": {
+  [taskPath]: {
     get: "Get a task",
     patch: "Update a task",
     delete: "Delete a task"
   },
-  "/api/v1/organizations/{organizationId}/projects/{projectId}/tasks/{taskId}/status": {
+  [taskStatusPath]: {
     patch: "Update task status"
   },
+  [`${taskPath}/parent-candidates`]: { get: "List eligible parent tasks for an authorized editor" },
   "/api/v1/organizations/{organizationId}/projects/{projectId}/tasks/{taskId}/comments": {
     get: "List task comments",
     post: "Add a task comment"
@@ -90,6 +180,8 @@ const featurePaths: Record<string, Record<string, string>> = {
   },
   "/api/v1/organizations/{organizationId}/audit-logs": { get: "List organization audit logs" },
   "/api/v1/organizations/{organizationId}/analytics/summary": { get: "Get organization analytics summary" },
+  "/api/v1/organizations/{organizationId}/analytics/project-progress": { get: "Get tenant-scoped task counts by project and status" },
+  "/api/v1/organizations/{organizationId}/analytics/task-trends": { get: "Get daily audited task activity counts" },
   "/api/v1/organizations/{organizationId}/workflows": {
     get: "List organization workflows",
     post: "Create a workflow"
@@ -117,20 +209,40 @@ const documentedFeaturePaths = Object.fromEntries(
           schema: { type: "string" }
         })),
       ...Object.fromEntries(
-        Object.entries(methods).map(([method, summary]) => [
-          method,
-          {
-            summary,
-            security: sessionSecurity,
-            responses: {
-              "200": { description: "Request completed successfully." },
-              "400": { description: "Request validation failed." },
-              "401": { description: "Authentication is missing or invalid." },
-              "403": { description: "The caller lacks the required role." },
-              "404": { description: "The resource does not exist or is outside the caller's tenant access." }
+        Object.entries(methods).map(([method, summary]) => {
+          const isTaskUpdate = method === "patch" && (path === taskPath || path === taskStatusPath);
+          return [
+            method,
+            {
+              summary,
+              security: sessionSecurity,
+              ...(path === analyticsSummaryPath ? {
+                description: "Uses organization-scoped projects and tasks. Team members see only projects they belong to and tasks assigned to or created by them."
+              } : {}),
+              ...(isTaskUpdate ? { requestBody: taskUpdateRequestBody(path === taskStatusPath) } : {}),
+              responses: {
+                "200": path === analyticsSummaryPath ? {
+                  description: "Delivery, workload, and cycle-time metrics.",
+                  content: { "application/json": { schema: {
+                    type: "object", required: ["summary"], properties: {
+                      summary: { type: "object", required: Object.keys(summaryProperties), properties: summaryProperties }
+                    }
+                  } } }
+                } : { description: isTaskUpdate ? "Updated task, including its new version." : "Request completed successfully." },
+                "400": { description: "Request validation failed." },
+                "401": { description: "Authentication is missing or invalid." },
+                "403": { description: "The caller lacks the required role." },
+                "404": { description: "The resource does not exist or is outside the caller's tenant access." },
+                ...(path === analyticsSummaryPath ? {
+                  "413": { description: "The visible project or task count exceeds the analytics limits." },
+                  "502": { description: "Analytics request failed or returned an invalid response." },
+                  "503": { description: "Analytics service is unavailable." }
+                } : {}),
+                ...(isTaskUpdate ? { "409": { description: "Stale task version. Reload the task and reconcile changes before retrying." } } : {})
+              }
             }
-          }
-        ])
+          ];
+        })
       )
     }
   ])
@@ -147,11 +259,72 @@ openApiRouter.get("/", (_request, response) => {
     servers: [{ url: "http://localhost:4000" }],
     paths: {
       ...documentedFeaturePaths,
+      "/api/v1/organizations/{organizationId}/events": {
+        parameters: [{ name: "organizationId", in: "path", required: true, schema: { type: "string" } }],
+        get: {
+          summary: "Subscribe to workspace changes",
+          security: sessionSecurity,
+          responses: {
+            "200": {
+              description: "Server-sent workspace-changed events with project and task refresh flags.",
+              content: { "text/event-stream": { schema: { type: "string" } } }
+            },
+            "401": { description: "Authentication is missing or invalid." },
+            "404": { description: "Organization is not visible to the caller." },
+            "429": { description: "Live-connection limit reached." }
+          }
+        }
+      },
+      "/api/v1/organizations/{organizationId}/analytics/summary/jobs": {
+        parameters: [{ name: "organizationId", in: "path", required: true, schema: { type: "string" } }],
+        post: {
+          summary: "Queue a workload and cycle-time summary",
+          security: sessionSecurity,
+          responses: {
+            "202": {
+              description: "Queued, or reused for this requester within the current deduplication window.",
+              content: { "application/json": { example: { jobId: "a".repeat(64) } } }
+            },
+            "401": { description: "Authentication is missing or invalid." },
+            "403": { description: "Request origin is not allowed." },
+            "404": { description: "Organization is not visible to the caller." },
+            "503": { description: "The analytics queue is unavailable." }
+          }
+        }
+      },
+      "/api/v1/organizations/{organizationId}/analytics/summary/jobs/{jobId}": {
+        parameters: [
+          { name: "organizationId", in: "path", required: true, schema: { type: "string" } },
+          { name: "jobId", in: "path", required: true, schema: { type: "string", pattern: "^[a-f0-9]{64}$" } }
+        ],
+        get: {
+          summary: "Read your background summary status",
+          security: sessionSecurity,
+          responses: {
+            "200": {
+              description: "Pending, failed, expired on a workspace change, or completed with the summary.",
+              content: { "application/json": { example: { status: "pending" } } }
+            },
+            "401": { description: "Authentication is missing or invalid." },
+            "404": { description: "Job is missing, expired from storage, or outside the caller's access." },
+            "503": { description: "The analytics queue is unavailable." }
+          }
+        }
+      },
       "/api/v1/health": {
         get: {
           summary: "Check API health",
           responses: {
-            "200": { description: "The API is healthy." }
+            "200": probeResponse("The API is healthy.", "ok")
+          }
+        }
+      },
+      "/api/v1/ready": {
+        get: {
+          summary: "Check PostgreSQL readiness",
+          responses: {
+            "200": probeResponse("The read-only database probe succeeded.", "ready"),
+            "503": probeResponse("The database is unavailable or did not respond before the timeout.", "unavailable")
           }
         }
       },
@@ -274,7 +447,7 @@ openApiRouter.get("/", (_request, response) => {
             }
           },
           responses: {
-            "200": { description: "Returns a safe user profile and sets an HttpOnly session cookie." },
+            "200": { description: "Returns a safe user profile and sets HttpOnly access and refresh cookies." },
             "400": { description: "Request validation failed." },
             "401": { description: "Credentials are invalid." }
           }
@@ -290,13 +463,24 @@ openApiRouter.get("/", (_request, response) => {
           }
         }
       },
+      "/api/v1/auth/refresh": {
+        post: {
+          summary: "Rotate the current refresh credential",
+          security: [{ refreshCookieAuth: [] }],
+          responses: {
+            "204": { description: "Rotates the refresh cookie and issues a short-lived access cookie." },
+            "401": { description: "The refresh credential is missing, expired, revoked or reused." },
+            "403": { description: "The browser origin is not allowed." }
+          }
+        }
+      },
       "/api/v1/auth/logout": {
         post: {
           summary: "End the current session",
-          security: sessionSecurity,
+          security: [...sessionSecurity, { refreshCookieAuth: [] }, {}],
           responses: {
-            "204": { description: "The session cookie was cleared." },
-            "401": { description: "Authentication is missing or invalid." }
+            "204": { description: "Revokes the identified session and clears both session cookies. Repeated logout is safe." },
+            "403": { description: "The browser origin is not allowed." }
           }
         }
       },
@@ -396,7 +580,8 @@ openApiRouter.get("/", (_request, response) => {
     components: {
       securitySchemes: {
         bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
-        cookieAuth: { type: "apiKey", in: "cookie", name: "worksphere_access" }
+        cookieAuth: { type: "apiKey", in: "cookie", name: "worksphere_access" },
+        refreshCookieAuth: { type: "apiKey", in: "cookie", name: "worksphere_refresh" }
       }
     }
   });

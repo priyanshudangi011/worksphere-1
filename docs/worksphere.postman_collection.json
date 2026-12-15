@@ -1,0 +1,511 @@
+{
+  "info": {
+    "name": "WorkSphere local assessment smoke tests",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "api",
+      "value": "http://localhost:4000/api/v1"
+    },
+    {
+      "key": "analytics",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "email",
+      "value": "local-test@example.test"
+    },
+    {
+      "key": "password",
+      "value": ""
+    },
+    {
+      "key": "organizationId",
+      "value": ""
+    },
+    {
+      "key": "projectId",
+      "value": ""
+    },
+    {
+      "key": "taskId",
+      "value": ""
+    },
+    {
+      "key": "taskVersion",
+      "value": "1"
+    }
+  ],
+  "item": [
+    {
+      "name": "Load the Express OpenAPI contract",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/openapi.json"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Publishes OpenAPI 3.1', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().openapi).to.eql('3.1.0'); });",
+              "pm.collectionVariables.set('assessmentContractPaths', JSON.stringify(pm.response.json().paths));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "API liveness",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Response satisfies the live OpenAPI schema', () => {",
+              "  const paths = JSON.parse(pm.collectionVariables.get('assessmentContractPaths'));",
+              "  const schema = paths[\"/api/v1/health\"].get.responses[\"200\"].content['application/json'].schema;",
+              "  pm.response.to.have.jsonSchema(schema);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "API readiness",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/ready"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Response satisfies the live OpenAPI schema', () => {",
+              "  const paths = JSON.parse(pm.collectionVariables.get('assessmentContractPaths'));",
+              "  const schema = paths[\"/api/v1/ready\"].get.responses[\"200\"].content['application/json'].schema;",
+              "  pm.response.to.have.jsonSchema(schema);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Analytics liveness",
+      "request": {
+        "method": "GET",
+        "url": "{{analytics}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Analytics readiness",
+      "request": {
+        "method": "GET",
+        "url": "{{analytics}}/ready"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Register",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"Local Test\",\"email\":\"{{email}}\",\"password\":\"{{password}}\"}"
+        },
+        "url": "{{api}}/auth/register"
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('email', 'assessment-' + pm.variables.replaceIn('{{$guid}}') + '@example.test');",
+              "pm.collectionVariables.set('password', 'Local-fixture-9!' + pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Login",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}"
+        },
+        "url": "{{api}}/auth/login"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Current user",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/auth/me"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Refresh session",
+      "request": {
+        "method": "POST",
+        "url": "{{api}}/auth/refresh"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List organizations",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/organizations"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create organization",
+      "request": {
+        "method": "POST",
+        "url": "{{api}}/organizations",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"Postman assessment fixture\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set('organizationId', pm.response.json().organization.id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create project",
+      "request": {
+        "method": "POST",
+        "url": "{{api}}/organizations/{{organizationId}}/projects",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"Contract project\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set('projectId', pm.response.json().project.id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create task",
+      "request": {
+        "method": "POST",
+        "url": "{{api}}/organizations/{{organizationId}}/projects/{{projectId}}/tasks",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"title\":\"Verify task contract\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set('taskId', pm.response.json().task.id);",
+              "if (pm.response.code === 201) pm.collectionVariables.set('taskVersion', pm.response.json().task.version);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List tasks with pagination and status filter",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/organizations/{{organizationId}}/projects/{{projectId}}/tasks?page=1&pageSize=20&status=TODO"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Contains the new TODO task on page 1', () => { const body = pm.response.json(); pm.expect(body.pagination.page).to.eql(1); pm.expect(body.tasks.some(task => task.id === pm.collectionVariables.get('taskId') && task.status === 'TODO')).to.eql(true); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Update task status",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"version\":{{taskVersion}},\"status\":\"DONE\"}"
+        },
+        "url": "{{api}}/organizations/{{organizationId}}/projects/{{projectId}}/tasks/{{taskId}}/status"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Request matches the documented required fields and enums', () => {",
+              "  const paths = JSON.parse(pm.collectionVariables.get('assessmentContractPaths'));",
+              "  const operation = paths['/api/v1/organizations/{organizationId}/projects/{projectId}/tasks/{taskId}/status'].patch;",
+              "  const schema = operation.requestBody.content['application/json'].schema;",
+              "  const body = JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
+              "  pm.expect(Object.keys(body).sort()).to.eql([...schema.required].sort());",
+              "  pm.expect(body.version).to.be.at.least(schema.properties.version.minimum);",
+              "  pm.expect(body.version).to.be.at.most(schema.properties.version.maximum);",
+              "  pm.expect(schema.properties.status.enum).to.include(body.status);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject stale status version",
+      "request": {
+        "method": "PATCH",
+        "url": "{{api}}/organizations/{{organizationId}}/projects/{{projectId}}/tasks/{{taskId}}/status",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"version\":{{taskVersion}},\"status\":\"DONE\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 409', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Organization analytics",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/organizations/{{organizationId}}/analytics/summary"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Returns real task totals', () => pm.expect(pm.response.json().summary.task_count).to.eql(1));",
+              "pm.test('Response satisfies the live OpenAPI schema', () => {",
+              "  const paths = JSON.parse(pm.collectionVariables.get('assessmentContractPaths'));",
+              "  const schema = paths[\"/api/v1/organizations/{organizationId}/analytics/summary\"].get.responses[\"200\"].content['application/json'].schema;",
+              "  pm.response.to.have.jsonSchema(schema);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Logout",
+      "request": {
+        "method": "POST",
+        "url": "{{api}}/auth/logout"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject signed-out session",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/auth/me"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const target = pm.variables.replaceIn(pm.request.url.toString());",
+          "if (!/^http:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::[0-9]+)?\\//.test(target)) {",
+          "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+          "  throw new Error('The assessment collection requires a disposable localhost stack.');",
+          "}"
+        ]
+      }
+    }
+  ]
+}

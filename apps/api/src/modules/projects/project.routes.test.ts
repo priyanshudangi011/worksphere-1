@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { activeTestSession, testAccessToken } from "../../test/auth-fixtures.js";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../app.js";
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../db/prisma.js", () => ({
   prisma: {
+    authSession: activeTestSession,
     organizationMembership: { findUnique: mocks.membershipFindUnique },
     project: { findFirst: mocks.projectFindFirst },
     projectMembership: { findMany: mocks.projectMemberFindMany }
@@ -35,7 +36,7 @@ beforeEach(() => {
 
 function getMembers(role = OrganizationRole.PROJECT_MANAGER) {
   mocks.membershipFindUnique.mockResolvedValue({ role });
-  const token = jwt.sign({}, secret, { subject: userId, expiresIn: "15m" });
+  const token = testAccessToken(secret, userId);
   return request(app).get(membersPath).set("Authorization", `Bearer ${token}`);
 }
 

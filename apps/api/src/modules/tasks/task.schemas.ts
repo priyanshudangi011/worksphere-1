@@ -15,27 +15,41 @@ export const createTaskSchema = z.object({
   title: taskFields.title
 }).strict();
 
-export const updateTaskSchema = z.object(taskFields).strict().partial().refine(
-  (value) => Object.keys(value).length > 0,
+const taskVersion = z.number().int().min(1).max(2_147_483_647);
+
+export const updateTaskSchema = z.object(taskFields).partial().extend({
+  version: taskVersion
+}).strict().refine(
+  ({ version: _version, ...changes }) => Object.keys(changes).length > 0,
   { message: "At least one task field is required." }
 );
 
 export const updateTaskStatusSchema = z.object({
+  version: taskVersion,
   status: z.enum(["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "BLOCKED"])
 }).strict();
 
 export const taskQuerySchema = z.object({
   status: z.enum(["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "BLOCKED"]).optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
-  assigneeId: z.string().trim().min(1).optional(),
+  assigneeId: z.string().trim().min(1).max(128).optional(),
+  unassigned: z.literal("true").optional(),
+  sort: z.enum(["due", "recent", "title", "priority"]).default("due"),
   search: z.string().trim().max(100).optional(),
-  page: z.coerce.number().int().min(1).default(1),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20)
-}).strict();
+}).strict().refine(query => !query.assigneeId || !query.unassigned, { message: "Choose one assignee filter." });
 
 export const createCommentSchema = z.object({
   body: z.string().trim().min(1).max(5000)
 }).strict();
+
+export const parentCandidatesQuerySchema = z.object({
+  search: z.string().trim().max(100).default(""),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20)
+}).strict();
+export type ParentCandidatesQuery = z.infer<typeof parentCandidatesQuerySchema>;
 
 export const createAttachmentMetadataSchema = z.object({
   originalName: z.string().trim().min(1).max(255),
