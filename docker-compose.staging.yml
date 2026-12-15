@@ -8,15 +8,19 @@ services:
   api:
     ports: !reset []
     environment:
-      WEB_ORIGIN: http://localhost:53100
+      WEB_ORIGIN: http://localhost:${WORKSPHERE_STAGING_WEB_PORT:-53100}
       RESEND_API_KEY: ""
       STORAGE_DRIVER: local
   web:
     ports: !override
-      - "127.0.0.1:53100:3000"
+      - "127.0.0.1:${WORKSPHERE_STAGING_WEB_PORT:-53100}:3000"
   analytics:
     ports: !override
-      - "127.0.0.1:58100:8000"
+      - "127.0.0.1:${WORKSPHERE_STAGING_ANALYTICS_PORT:-58100}:8000"
   worker:
     environment:
       STORAGE_DRIVER: local
+
+networks:
+  data:
+    internal: true

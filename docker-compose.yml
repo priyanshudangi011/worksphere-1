@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: worksphere
       POSTGRES_USER: worksphere
-      POSTGRES_PASSWORD: worksphere
+      POSTGRES_PASSWORD: ${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}
     ports:
       - "127.0.0.1:5433:5432"
     networks: [data]
@@ -37,7 +37,7 @@ services:
     command: ["node", "apps/api/dist/server.js"]
     environment:
       API_PORT: 4000
-      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      DATABASE_URL: postgresql://worksphere:${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}@postgres:5432/worksphere?schema=public
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting}
       WEB_ORIGIN: http://localhost:3000
       REDIS_URL: redis://redis:6379
@@ -77,7 +77,7 @@ services:
     command: ["node", "apps/api/dist/worker.js"]
     networks: [data, analytics]
     environment:
-      DATABASE_URL: postgresql://worksphere:worksphere@postgres:5432/worksphere?schema=public
+      DATABASE_URL: postgresql://worksphere:${WORKSPHERE_POSTGRES_PASSWORD:-worksphere}@postgres:5432/worksphere?schema=public
       REDIS_URL: redis://redis:6379
       ANALYTICS_API_URL: http://analytics:8000
       ANALYTICS_SERVICE_SECRET: ${ANALYTICS_SERVICE_SECRET:?Set ANALYTICS_SERVICE_SECRET in .env before starting}
@@ -99,6 +99,9 @@ services:
         condition: service_healthy
 
   web:
+    init: true
+    working_dir: /app/apps/web
+    command: ["node", "node_modules/next/dist/bin/next", "start"]
     build:
       context: .
       dockerfile: Dockerfile.web
