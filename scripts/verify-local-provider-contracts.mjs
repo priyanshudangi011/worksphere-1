@@ -6,7 +6,9 @@ const payload = Buffer.from("synthetic attachment");
 const fakeToken = "fixture-invitation-token";
 const objects = new Map();
 let emailAttempts = 0;
+const emailKeys = [];
 let conditionalWrites = 0;
+let stallDownload = false;
 const fixture = createServer(async (request, response) => {
   try {
     const chunks = [];
@@ -14,10 +16,18 @@ const fixture = createServer(async (request, response) => {
     const body = Buffer.concat(chunks);
     if (request.url === "/emails" && request.method === "POST") {
       assert.equal(request.headers.authorization, "Bearer re_fixture_only");
+      assert.match(request.headers["idempotency-key"], /^invitation\/[a-f0-9]{64}$/);
+      emailKeys.push(request.headers["idempotency-key"]);
       const message = JSON.parse(body.toString());
       assert.deepEqual(Array.isArray(message.to) ? message.to : [message.to], ["recipient@example.test"]);
-      assert.match(message.text, /http:\/\/127\.0\.0\.1:3000\/accept-invitation\?token=fixture-invitation-token/);
+      const token = message.subject === "Invitation to join Slow fixture" ? "slow-fixture-token" : fakeToken;
+      assert.ok(message.text.includes(`http://127.0.0.1:3000/accept-invitation?token=${token}`));
       response.setHeader("Content-Type", "application/json");
+      if (message.subject === "Invitation to join Slow fixture") {
+        emailAttempts++;
+        // No response: the SDK must abort the connection before retrying.
+        return;
+      }
       if (++emailAttempts === 1) {
         response.end(JSON.stringify({ id: "local-email-fixture" }));
       } else {
@@ -32,6 +42,11 @@ const fixture = createServer(async (request, response) => {
     if (request.method === "PUT") {
       assert.equal(request.headers["if-none-match"], "*");
       conditionalWrites++;
+      if (conditionalWrites === 1) {
+        response.writeHead(503, { "Content-Type": "application/xml" });
+        response.end("<Error><Code>SlowDown</Code></Error>");
+        return;
+      }
       if (objects.has(key)) {
         response.writeHead(412, { "Content-Type": "application/xml" });
         response.end("<Error><Code>PreconditionFailed</Code></Error>");
@@ -40,6 +55,12 @@ const fixture = createServer(async (request, response) => {
         response.end();
       }
     } else if (request.method === "GET" && objects.has(key)) {
+      if (stallDownload) {
+        stallDownload = false;
+        response.writeHead(200, { "Content-Length": payload.length });
+        response.write(payload.subarray(0, 1));
+        return;
+      }
       response.end(objects.get(key));
     } else if (request.method === "DELETE") {
       objects.delete(key);
@@ -84,7 +105,14 @@ try {
   await assert.rejects(() => invitationEmailService.send(invitation), error =>
     error.statusCode === 503 && error.message.includes("[REDACTED]") && !error.message.includes(fakeToken)
   );
-  assert.equal(emailAttempts, 2);
+  assert.equal(emailAttempts, 3);
+  assert.equal(new Set(emailKeys).size, 1);
+  await assert.rejects(
+    () => invitationEmailService.send({ ...invitation, organizationName: "Slow fixture", token: "slow-fixture-token" }),
+    (error) => error.resendErrorName === "application_error"
+  );
+  assert.equal(emailAttempts, 5);
+  assert.equal(emailKeys[3], emailKeys[4]);
 
   const key = "org/project/task/file.bin";
   await attachmentStorageService.save(key, payload);
@@ -92,10 +120,13 @@ try {
   await assert.rejects(() => attachmentStorageService.save(key, Buffer.from("different payload")),
     error => error.statusCode === 409);
   assert.deepEqual(await attachmentStorageService.read(key), payload);
-  assert.equal(conditionalWrites, 3);
+  stallDownload = true;
+  await assert.rejects(() => attachmentStorageService.read(key), { name: "AbortError" });
+  assert.deepEqual(await attachmentStorageService.read(key), payload);
+  assert.equal(conditionalWrites, 4);
   await attachmentStorageService.remove(key);
   assert.equal(objects.size, 0);
-  console.log("Local HTTP provider contracts passed: Resend delivery/failure and S3 signed conditional write, replay, read, and delete.");
+  console.log("Local HTTP provider contracts passed: Resend idempotency, timeout and failure; S3 transient retry, conditional writes, stalled download recovery and deletion.");
 } finally {
   fixture.closeAllConnections();
   await new Promise((resolve, reject) => fixture.close(error => error ? reject(error) : resolve()));
