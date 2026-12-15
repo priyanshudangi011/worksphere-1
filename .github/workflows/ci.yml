@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   node:
     runs-on: ubuntu-latest
@@ -46,12 +49,19 @@ jobs:
           ANALYTICS_SERVICE_SECRET: worksphere-local-analytics-test-secret
           ANALYTICS_INTEGRATION_TEST_URL: http://127.0.0.1:58061
         run: |
+          : "${AUTH_LIFECYCLE_TEST_DATABASE_URL:?Missing authentication integration database}"
+          : "${TASK_CONCURRENCY_TEST_DATABASE_URL:?Missing task integration database}"
+          : "${REDIS_URL:?Missing analytics integration Redis}"
+          : "${REDIS_INTEGRATION_TEST_URL:?Missing Redis integration target}"
+          : "${ANALYTICS_INTEGRATION_TEST_URL:?Missing FastAPI integration target}"
           python -m uvicorn app.main:app --app-dir services/analytics --host 127.0.0.1 --port 58061 &
           analytics_pid=$!
           trap 'kill "$analytics_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 2 "$ANALYTICS_INTEGRATION_TEST_URL/ready"
           npm run test --workspace=@worksphere/api -- --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/api-results.xml"
           npm run test --workspace=@worksphere/web -- --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/web-results.xml"
+      - name: Verify required API suites ran
+        run: python scripts/check-api-ci-report.py "$RUNNER_TEMP/api-results.xml"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

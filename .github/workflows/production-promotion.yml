@@ -1,0 +1,69 @@
+name: Production promotion
+
+on:
+  workflow_dispatch:
+    inputs:
+      staging_run:
+        description: Successful Staging release run ID
+        required: true
+        type: string
+      commit:
+        description: Approved full Git commit SHA
+        required: true
+        type: string
+      recovery_evidence:
+        description: HTTPS evidence link for verified backup, restore and rollback compatibility
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-promotion
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'priyanshudangi011/worksphere-1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production-promotion
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STAGING_RUN: ${{ inputs.staging_run }}
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RECOVERY_EVIDENCE: ${{ inputs.recovery_evidence }}
+    steps:
+      - name: Require independent environment approval and successful staging
+        run: |
+          [[ "$STAGING_RUN" =~ ^[0-9]+$ && "$APPROVED_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          python -c 'import os, urllib.parse as u; p=u.urlsplit(os.environ["RECOVERY_EVIDENCE"]); assert p.scheme=="https" and p.hostname and not (p.username or p.password or p.query or p.fragment)'
+          gh api "repos/$GITHUB_REPOSITORY/environments/production-promotion" | jq -e '
+            any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length > 0))
+            and .can_admins_bypass == false' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" | jq -e --arg sha "$APPROVED_COMMIT" '
+            .path == ".github/workflows/staging-release.yml"
+            and .event == "pull_request" and .head_sha == $sha and .conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN/jobs" | jq -e '
+            any(.jobs[]; .name == "stage" and .conclusion == "success")' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/compare/$APPROVED_COMMIT...$GITHUB_SHA" | jq -e '
+            .status == "identical" or .status == "ahead"' >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-verification
+          run-id: ${{ inputs.staging_run }}
+          github-token: ${{ github.token }}
+      - name: Produce the approved operator handoff
+        run: |
+          jq -e --arg sha "$APPROVED_COMMIT" --arg run "$STAGING_RUN" '
+            .commit == $sha and .staging_run == $run and (.images | to_entries |
+            (map(.key) | sort) == ["analytics","api","web"] and
+            all(.[]; .key as $name | .value | test("^ghcr\.io/priyanshudangi011/worksphere-1-" + $name + "@sha256:[a-f0-9]{64}$")))' release-images.json >/dev/null
+          jq --arg recovery "$RECOVERY_EVIDENCE" --arg approved_run "$GITHUB_RUN_ID" '
+            . + {recovery_evidence:$recovery, production_approval_run:$approved_run, delivery:"operator-handoff"}' release-images.json > production-handoff.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: approved-production-handoff
+          path: production-handoff.json
+          if-no-files-found: error
